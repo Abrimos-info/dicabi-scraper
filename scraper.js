@@ -368,6 +368,8 @@ function parseReport(rawText, queriedNit) {
 /**
  * Check if the current page is a Cloudflare block/rate-limit page.
  * Returns the block details if detected, null otherwise.
+ * kind: 'geo' (MINFIN "Sitio no permitido" page, blocked by client region),
+ * 'challenge' (Cloudflare "Just a moment..." interstitial) or 'block' (anything else).
  */
 async function checkCloudflareBlock(page) {
   return page.evaluate(() => {
@@ -376,10 +378,32 @@ async function checkCloudflareBlock(page) {
     const rayMatch = html.match(/Ray\s*ID[:\s]*([a-f0-9]+)/i) ||
                      text.match(/Ray\s*ID[:\s]*([a-f0-9]+)/i);
     if (rayMatch) {
-      return { rayId: rayMatch[1], text: text.substring(0, 500) };
+      const regionMatch = text.match(/Regi[oó]n:\s*([A-Z]{2})\b/i);
+      let kind = 'block';
+      if (/Sitio no permitido/i.test(text)) kind = 'geo';
+      else if (/Just a moment/i.test(document.title)) kind = 'challenge';
+      return {
+        kind,
+        rayId: rayMatch[1],
+        region: regionMatch ? regionMatch[1].toUpperCase() : null,
+        text: text.substring(0, 500),
+      };
     }
     return null;
   });
+}
+
+/**
+ * Build the error for a detected block. `where` describes the step, e.g. " after select postback".
+ */
+function blockError(block, where = '') {
+  if (block.kind === 'geo') {
+    return new Error(`Geo-blocked by DICABI firewall${where}: region ${block.region || 'unknown'} not allowed (Ray ID: ${block.rayId}).`);
+  }
+  if (block.kind === 'challenge') {
+    return new Error(`Cloudflare challenge not solved${where} (Ray ID: ${block.rayId}).`);
+  }
+  return new Error(`Blocked by Cloudflare${where} (Ray ID: ${block.rayId}). Try again later.`);
 }
 
 async function scrape(taxId) {
@@ -394,7 +418,7 @@ async function scrape(taxId) {
 
     const cfBlock = await checkCloudflareBlock(page);
     if (cfBlock) {
-      throw new Error(`Blocked by Cloudflare (Ray ID: ${cfBlock.rayId}). Try again later.`);
+      throw blockError(cfBlock);
     }
 
     const title = await page.title();
@@ -410,7 +434,7 @@ async function scrape(taxId) {
 
     const cfBlockSelect = await checkCloudflareBlock(page);
     if (cfBlockSelect) {
-      throw new Error(`Blocked by Cloudflare after select postback (Ray ID: ${cfBlockSelect.rayId}). Try again later.`);
+      throw blockError(cfBlockSelect, ' after select postback');
     }
 
     await page.waitForSelector('#ctl00_ContentPlaceHolder1_txtDatoBuscar', { timeout: 10000 });
@@ -429,7 +453,7 @@ async function scrape(taxId) {
 
     const cfBlockPost = await checkCloudflareBlock(page);
     if (cfBlockPost) {
-      throw new Error(`Blocked by Cloudflare after form submission (Ray ID: ${cfBlockPost.rayId}). Try again later.`);
+      throw blockError(cfBlockPost, ' after form submission');
     }
 
     const postTitle = await page.title();
@@ -489,7 +513,7 @@ async function scrape(taxId) {
 
       const cfBlockPage = await checkCloudflareBlock(page);
       if (cfBlockPage) {
-        throw new Error(`Blocked by Cloudflare on page ${pg} of ${totalPages} (Ray ID: ${cfBlockPage.rayId}). Try again later.`);
+        throw blockError(cfBlockPage, ` on page ${pg} of ${totalPages}`);
       }
 
       bodyText += '\n' + await page.evaluate(() => {
