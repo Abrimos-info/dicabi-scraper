@@ -80,3 +80,13 @@ Si el 14% se mantiene, son unos 83.000 NITs de la lista.
 1. Relanzar las tres IPs en `fetch` a 15 s con la pausa compartida, y medir cuánto tiempo aguantan antes del primer challenge y cuánto dura la pausa necesaria.
 2. Probar el envío del formulario de parámetros sobre 2 o 3 NITs vacíos.
 3. A 15 s y con 3 IPs, el techo es 17.280 consultas por día: unos 34 días para la lista. A 5 s, unos 11 días y medio, pero eso depende de lo que aguante Cloudflare.
+
+## Tarde: el formulario de parámetros
+
+- El formulario no depende solo del NIT: aparece a veces sí y a veces no, también navegando, y mucho más seguido por `fetch`. Los NITs afectados son justamente los que tienen inmuebles. Por eso, a la mañana, solo 2 de 634 respuestas tenían matrículas.
+- 3f34cb1 y 603a25e: cuando `fetch` da el formulario, el mismo proceso reintenta navegando, y si vuelve a aparecer lo responde con `submitParameterValues()` de la página. De 21 reintentos, 14 se recuperaron así y 3 siguieron vacíos. En ninguno el reintento navegando salió sin formulario.
+- Combinaciones probadas sobre un NIT recuperado, cuyo informe normal salió 4 veces sin formulario:
+  - Con `ExisteConduenios=True`, el informe sale vacío (156 caracteres) en las 8 combinaciones de `EsConsultaGeneral`, `ExisteDuenioEnConduenio` y `NITConduenio`.
+  - Con `ExisteConduenios=False`, sale el informe con las mismas matrículas y los mismos condueños (0) que el normal. Pero trae siempre la nota "El NIT … figura unicamente como copropietario(a) en los siguientes inmuebles:", que el informe normal de ese NIT no trae. No la saca ningún valor de `EsConsultaGeneral`, `ExisteDuenioEnConduenio` ni `NITConduenio` (con el NIT o vacío). `Usuario` no se probó.
+- Por eso, desde 6c29ed4, lo obtenido respondiendo el formulario lleva `"via": "parameterForm"`, los valores enviados en `parameterForm` y la nota en `parameterFormNote`, no en `note`. `scripts/migrar_parameter_form.py` convirtió los 78 informes guardados antes (copia en `.bak`).
+- Sin validar: que `ExisteConduenios=False` no esconda condueños en un NIT que sí los tiene. De 15 informes normales con matrículas, 5 traen condueños. De los recuperados por el formulario, ninguno. Para comprobarlo, al final de la corrida se pueden volver a consultar navegando los NITs `parameterForm` y comparar los que salgan sin formulario.
