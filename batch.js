@@ -257,8 +257,8 @@ async function main() {
             // the same NIT often works navigating, so try that once in this tab
             log(`${nit} empty by fetch, trying once navigating`);
             page.__dicabiReady = false; // the tab leaves the search form
-            result = await queryNit(page, nit);
-            result.via = 'navigate';
+            result = await queryNit(page, nit, { answerPrompt: true });
+            result.via = result.promptParams ? 'prompt' : 'navigate';
           }
         } else {
           result = await queryNit(await ensurePage(), nit);
