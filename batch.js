@@ -283,7 +283,10 @@ async function main() {
       backoff = 0;
       if (opts.pauseFile) {
         const p = readPause(opts.pauseFile);
-        if ((p.level || p.until) && p.until < Date.now()) writePause(opts.pauseFile, { until: 0, level: 0 });
+        // only a success of the IP that set the pause resets it: the others
+        // may be fine while that one is still being challenged
+        const me = opts.sourceIp || opts.shard;
+        if ((p.level || p.until) && p.until < Date.now() && p.by === me) writePause(opts.pauseFile, { until: 0, level: 0 });
       }
       i++;
     } else if (lastErr && lastErr.kind === 'geo') {
@@ -304,6 +307,7 @@ async function main() {
       const now = Date.now();
       const p = readPause(opts.pauseFile);
       if (p.until <= now) {
+        // escalate if the last pause ended less than 10 min ago and nobody reset it
         const level = p.until && now - p.until < 10 * 60 * 1000 ? (p.level || 0) + 1 : 0;
         const seconds = Math.min(300 * 2 ** level, opts.maxBackoff);
         writePause(opts.pauseFile, { until: now + seconds * 1000, level, by: opts.sourceIp || opts.shard, at: new Date(now).toISOString() });
