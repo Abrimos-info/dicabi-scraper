@@ -260,7 +260,7 @@ async function main() {
   fs.closeSync(errFd);
 }
 
-main().catch(err => {
+main().then(() => process.exit(process.exitCode || 0), err => {
   log(`Fatal: ${err.stack || err.message}`);
   process.exit(1);
 });
