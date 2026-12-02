@@ -1,0 +1,23 @@
+# Una instancia por IP del VPS de IPXON: dicabi@18, dicabi@20, dicabi@21.
+# Shard, modo e intervalo en /home/martin/carga/dicabi/servicio-<ip>.env
+#   sudo cp deploy/dicabi@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now dicabi@18 dicabi@20 dicabi@21
+[Unit]
+Description=dicabi-scraper por lotes, IP 170.80.111.%i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=martin
+WorkingDirectory=/home/martin/dicabi-scraper
+EnvironmentFile=/home/martin/carga/dicabi/servicio-%i.env
+ExecStart=/home/martin/dicabi-scraper/scripts/ipxon-correr.sh %i
+# SIGINT: batch.js termina la consulta en curso y sale
+KillSignal=SIGINT
+TimeoutStopSec=120
+# se relanza si se cae, no cuando termina la lista (sale con 0)
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
