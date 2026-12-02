@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { launchBrowser, queryNit, normalizeNit, validateNit } = require('./lib/dicabi');
+const { launchBrowser, queryNit, queryNitFetch, normalizeNit, validateNit } = require('./lib/dicabi');
 const { startSourceProxy } = require('./lib/source-proxy');
 
 const USAGE = `Usage: node batch.js --input <nits.txt> --output <out.ndjson> [options]
@@ -28,6 +28,9 @@ Options:
   --user-data-dir <dir>   Chrome profile dir, keeps the Cloudflare cookie across restarts
   --max-backoff <seconds> Cap for the wait after a challenge or block (default 3600)
   --limit <n>             Stop after n successful queries (for tests)
+  --mode <navigate|fetch> navigate (default): fill and submit the form in the tab.
+                          fetch: send the form with fetch() from the loaded tab
+  --chrome-arg <flag>     Extra Chrome flag (repeatable), e.g. --chrome-arg=--disable-gpu
   --done <file>           Extra NDJSON whose ids count as done (repeatable), e.g.
                           other shards' outputs or earlier runs
 `;
@@ -40,14 +43,17 @@ function parseArgs(argv) {
     maxBackoff: 3600,
     limit: Infinity,
     done: [],
+    chromeArgs: [],
+    mode: 'navigate',
   };
   const keys = {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
     '--proxy': 'proxy', '--source-ip': 'sourceIp', '--user-data-dir': 'userDataDir',
-    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode',
   };
   for (let i = 0; i < argv.length; i++) {
+    if (argv[i].startsWith('--chrome-arg=')) { opts.chromeArgs.push(argv[i].slice('--chrome-arg='.length)); continue; }
     const key = keys[argv[i]];
     if (!key || i + 1 >= argv.length) {
       throw new Error(argv[i] === '--help' ? '' : `Unknown or incomplete option: ${argv[i]}`);
@@ -64,6 +70,7 @@ function parseArgs(argv) {
   if (!m || Number(m[1]) >= Number(m[2])) throw new Error(`Invalid --shard "${opts.shard}", expected k/n with k < n`);
   opts.shardIndex = Number(m[1]);
   opts.shardCount = Number(m[2]);
+  if (!['navigate', 'fetch'].includes(opts.mode)) throw new Error(`Invalid --mode "${opts.mode}"`);
   if (opts.proxy && opts.sourceIp) throw new Error('Use --proxy or --source-ip, not both');
   opts.errors = opts.errors || `${opts.output}.errors.ndjson`;
   return opts;
@@ -149,6 +156,7 @@ async function main() {
   if (opts.done.length) log(`${ownDone} ids in output, ${done.size - ownDone} more from --done files`);
   const { nits, invalid, duplicates } = loadShard(opts, errFd, firstRun);
   const pending = nits.filter(n => !done.has(n));
+  log(`mode ${opts.mode}`);
   log(`shard ${opts.shard}: ${nits.length} NITs in shard (input had ${invalid} invalid, ${duplicates} duplicates), ${nits.length - pending.length} already done, ${pending.length} pending`);
 
   let sourceProxy = null;
@@ -176,7 +184,7 @@ async function main() {
       return page;
     }
     if (browser) await browser.close().catch(() => {});
-    browser = await launchBrowser({ proxy: opts.proxy, userDataDir: opts.userDataDir });
+    browser = await launchBrowser({ proxy: opts.proxy, userDataDir: opts.userDataDir, extraArgs: opts.chromeArgs });
     page = await browser.newPage();
     return page;
   }
@@ -201,7 +209,7 @@ async function main() {
     while (attempt < opts.retries && !stopping) {
       attempt++;
       try {
-        result = await queryNit(await ensurePage(), nit);
+        result = await (opts.mode === 'fetch' ? queryNitFetch : queryNit)(await ensurePage(), nit);
         break;
       } catch (err) {
         lastErr = err;

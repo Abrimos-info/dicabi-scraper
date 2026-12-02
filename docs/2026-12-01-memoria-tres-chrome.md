@@ -51,3 +51,11 @@ La prueba de sesión reusada (`~/sesion.sh`) corrió 3 Chrome durante unos 3 min
 3. **Swap**: un swapfile de 2 GB como red de seguridad. No resuelve el ritmo si el sistema vive paginando, pero evita el colapso por un pico.
 4. **VPS más grande**: IPXON Medium (6 vCPU, 6 GB) a USD 79 por mes, contra USD 27 del actual. Es una decisión de presupuesto.
 5. **Menos IPs a la vez**: 2 Chrome en vez de 3. Es lo más simple, pero baja el ritmo a unas 3.300 consultas por día como techo.
+
+## Mediciones posteriores (2026-12-01, noche)
+
+- **La suma de RSS sobrecuenta.** Suma varias veces las páginas compartidas entre procesos de Chrome. Las cifras por proceso de la tabla de arriba son RSS, y por eso la suma da más que la memoria realmente ocupada. Lo confiable es la caída de `MemAvailable` o la suma de PSS (`/proc/<pid>/smaps_rollup`).
+- **Un Chrome navegando, con `--disable-features=site-per-process,IsolateOrigins --disable-gpu`:** 5 de 5 NITs, como máximo 5 a 8 renderers (antes unos 10), y `MemAvailable` bajó de unos 1.650 a 780 MB. Unos 870 MB en el pico.
+- **Scrapling (StealthySession, Chrome real) con 3 IPs:** 3.596 MB de RSS y 148 MB disponibles, sin terminar ninguna consulta en varios minutos. Descartado.
+- **`fetch` desde la pestaña cargada:** un informe de 2 páginas y 2 matrículas en 3,4 s, idéntico campo por campo a la referencia navegando. El botón de búsqueda es `type="image"` y ASP.NET solo registra el clic con `name.x` y `name.y`.
+- **Bloqueo de la .20:** a las 22:50 aprox., después de 2 consultas por `fetch` (una con 3 POST seguidos sin intervalo), la .20 recibió la página de bloqueo de regla del WAF ("Se requiere atención", Ray ID a637bb9e8ab85f7a). La .18, con 5 consultas por `fetch` una hora antes, sigue bien. `[hipotesis]` Los encabezados `Sec-Fetch-*` de `fetch` (`mode: cors`, `dest: empty`) distintos de los de una navegación disparan una regla. Se pone a prueba con `fetch` a 30 s en la .21 durante una hora.
