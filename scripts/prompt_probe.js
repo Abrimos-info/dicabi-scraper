@@ -17,8 +17,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const T = '-1';
 const F = '0';
 
-// ExisteConduenios x ExisteDuenioEnConduenio
-const COMBOS = [[T, T], [T, F], [F, T], [F, F]];
+// Combinations: [EsConsultaGeneral, ExisteConduenios, ExisteDuenioEnConduenio, NITConduenio ('nit' or '')].
+// PROMPT_COMBOS (JSON) replaces the default list.
+const COMBOS = process.env.PROMPT_COMBOS ? JSON.parse(process.env.PROMPT_COMBOS) : [
+  [T, T, T, 'nit'], [T, T, F, 'nit'], [T, F, T, 'nit'], [T, F, F, 'nit'],
+];
 
 async function search(page, nit) {
   await page.goto(URL, { waitUntil: 'networkidle2', timeout: 60000 });
@@ -49,8 +52,8 @@ async function main() {
   const page = await browser.newPage();
   try {
     for (const nit of argv) {
-      for (const [conduenios, duenioEnConduenio] of COMBOS) {
-        const combo = { ExisteConduenios: conduenios === T, ExisteDuenioEnConduenio: duenioEnConduenio === T };
+      for (const [general, conduenios, duenioEnConduenio, nitCond] of COMBOS) {
+        const combo = { EsConsultaGeneral: general === T, ExisteConduenios: conduenios === T, ExisteDuenioEnConduenio: duenioEnConduenio === T, NITConduenio: nitCond === 'nit' ? 'NIT' : '' };
         const line = { nit: nit.replace(/\d(?=\d{2})/g, '*'), combo };
         try {
           await search(page, nit);
@@ -63,13 +66,13 @@ async function main() {
             console.log(JSON.stringify(line));
             break; // this NIT did not give the prompt this time, no need to try combinations
           }
-          await page.evaluate((nit, c, d) => {
-            document.querySelector('select[name="EsConsultaGeneral0DiscreteValue"]').value = '-1';
+          await page.evaluate((nitValue, g, c, d) => {
+            document.querySelector('select[name="EsConsultaGeneral0DiscreteValue"]').value = g;
             document.querySelector('input[name="Usuario1DiscreteValue"]').value = 'Consulta Pública';
             document.querySelector('select[name="ExisteConduenios2DiscreteValue"]').value = c;
             document.querySelector('select[name="ExisteDuenioEnConduenio3DiscreteValue"]').value = d;
-            document.querySelector('input[name="NITConduenio4DiscreteValue"]').value = nit;
-          }, nit, conduenios, duenioEnConduenio);
+            document.querySelector('input[name="NITConduenio4DiscreteValue"]').value = nitValue;
+          }, nitCond === 'nit' ? nit : '', general, conduenios, duenioEnConduenio);
           await Promise.all([
             page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60000 }).catch(() => {}),
             page.evaluate(() => submitParameterValues()), // eslint-disable-line no-undef
@@ -79,6 +82,8 @@ async function main() {
           const out = buildOutput(nit, text);
           line.promptOtraVez = /Parameter Field/i.test(text);
           line.matriculas = out.matriculas.length;
+          line.condueños = out.matriculas.reduce((s, m) => s + (m.coOwners ? m.coOwners.length : 0), 0);
+          line.nota = !!out.note;
           line.conNombre = !!out.name;
           line.mensaje = (text.match(/No se tienen[^\n]{0,60}/) || [null])[0];
           line.largoTexto = text.length;
