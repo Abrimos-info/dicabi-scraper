@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { launchBrowser, queryNit, queryNitFetch, normalizeNit, validateNit } = require('./lib/dicabi');
+const { launchBrowser, queryNit, queryNitFetch, normalizeNit, validateNit, isEmptyOutput } = require('./lib/dicabi');
 const { startSourceProxy } = require('./lib/source-proxy');
 
 const USAGE = `Usage: node batch.js --input <nits.txt> --output <out.ndjson> [options]
@@ -28,6 +28,9 @@ Options:
   --user-data-dir <dir>   Chrome profile dir, keeps the Cloudflare cookie across restarts
   --max-backoff <seconds> Cap for the wait after a challenge or block (default 3600)
   --limit <n>             Stop after n successful queries (for tests)
+  --pause-file <file>     Shared with the other IPs' processes: a challenge on any
+                          of them pauses all for 5 min, doubling while it repeats
+  --dump-dir <dir>        Where the HTML of empty reports goes (default <output>.vacios)
   --mode <navigate|fetch> navigate (default): fill and submit the form in the tab.
                           fetch: send the form with fetch() from the loaded tab
   --chrome-arg <flag>     Extra Chrome flag (repeatable), e.g. --chrome-arg=--disable-gpu
@@ -50,7 +53,7 @@ function parseArgs(argv) {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
     '--proxy': 'proxy', '--source-ip': 'sourceIp', '--user-data-dir': 'userDataDir',
-    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir',
   };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith('--chrome-arg=')) { opts.chromeArgs.push(argv[i].slice('--chrome-arg='.length)); continue; }
@@ -72,6 +75,7 @@ function parseArgs(argv) {
   opts.shardCount = Number(m[2]);
   if (!['navigate', 'fetch'].includes(opts.mode)) throw new Error(`Invalid --mode "${opts.mode}"`);
   if (opts.proxy && opts.sourceIp) throw new Error('Use --proxy or --source-ip, not both');
+  opts.dumpDir = opts.dumpDir || `${opts.output}.vacios`;
   opts.errors = opts.errors || `${opts.output}.errors.ndjson`;
   return opts;
 }
@@ -90,7 +94,8 @@ async function readDone(file, done = new Set()) {
     if (!line.trim()) continue;
     try {
       const obj = JSON.parse(line);
-      if (obj.id) done.add(obj.id);
+      // an empty report saved by an older version is not done
+      if (obj.id && !(obj.idType && isEmptyOutput(obj))) done.add(obj.id);
     } catch {
       // partial line from a crash, the NIT gets queried again
     }
@@ -124,6 +129,26 @@ function loadShard(opts, errFd, firstRun) {
   }
   const nits = all.filter((_, index) => index % opts.shardCount === opts.shardIndex);
   return { nits, invalid, duplicates };
+}
+
+/**
+ * Pause shared by the processes of all IPs, through a small JSON file:
+ * {until: epoch ms, level, by, at}. A challenge on any IP pauses everyone for
+ * 300 s * 2^level (up to --max-backoff). If the first queries after a pause
+ * get challenged again, the level goes up. A success resets it.
+ */
+function readPause(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return { until: 0, level: 0 };
+  }
+}
+
+function writePause(file, p) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(p), { mode: 0o600 });
+  fs.renameSync(tmp, file);
 }
 
 /** Append one line and flush to disk, so a crash loses at most the current NIT. */
@@ -204,6 +229,15 @@ async function main() {
 
     const wait = lastStart + opts.interval * 1000 - Date.now();
     if (wait > 0) await sleep(wait);
+    if (opts.pauseFile) {
+      const p = readPause(opts.pauseFile);
+      if (p.until > Date.now()) {
+        log(`shared pause (level ${p.level}, set by ${p.by}) until ${new Date(p.until).toISOString()}`);
+        while (!stopping && Date.now() < readPause(opts.pauseFile).until) await sleep(5000);
+        // refresh the search page after the pause
+        if (page) page.__dicabiReady = false;
+      }
+    }
     if (stopping) break;
     lastStart = Date.now();
 
@@ -218,7 +252,7 @@ async function main() {
         break;
       } catch (err) {
         lastErr = err;
-        if (err.kind) break; // blocks are handled below, not retried in place
+        if (err.kind || err.empty) break; // handled below, not retried in place
         log(`${nit} attempt ${attempt}/${opts.retries} failed: ${err.message}`);
         // a broken page or browser gets replaced on the next attempt
         if (page) await page.close().catch(() => {});
@@ -233,12 +267,38 @@ async function main() {
       appendLine(outFd, result);
       ok++;
       backoff = 0;
+      if (opts.pauseFile) {
+        const p = readPause(opts.pauseFile);
+        if ((p.level || p.until) && p.until < Date.now()) writePause(opts.pauseFile, { until: 0, level: 0 });
+      }
       i++;
     } else if (lastErr && lastErr.kind === 'geo') {
       appendLine(errFd, { id: nit, error: lastErr.message, kind: 'geo', at: new Date().toISOString() });
       log(`geo-blocked: ${lastErr.message} Stopping, this IP cannot reach DICABI.`);
       process.exitCode = 3;
       break;
+    } else if (lastErr && lastErr.empty) {
+      // keep the HTML to see what DICABI answered, and leave the NIT pending
+      fs.mkdirSync(opts.dumpDir, { recursive: true, mode: 0o700 });
+      if (lastErr.html) fs.writeFileSync(path.join(opts.dumpDir, `${nit}.html`), lastErr.html, { mode: 0o600 });
+      appendLine(errFd, { id: nit, error: lastErr.message, kind: 'empty', at: new Date().toISOString() });
+      log(`${nit} empty report, HTML saved in ${opts.dumpDir}`);
+      failed++;
+      i++;
+    } else if (lastErr && lastErr.kind === 'challenge' && opts.pauseFile) {
+      // pause every IP; escalate if the last pause ended less than 10 min ago
+      const now = Date.now();
+      const p = readPause(opts.pauseFile);
+      if (p.until <= now) {
+        const level = p.until && now - p.until < 10 * 60 * 1000 ? (p.level || 0) + 1 : 0;
+        const seconds = Math.min(300 * 2 ** level, opts.maxBackoff);
+        writePause(opts.pauseFile, { until: now + seconds * 1000, level, by: opts.sourceIp || opts.shard, at: new Date(now).toISOString() });
+        log(`challenge on ${nit}: ${lastErr.message} Pausing all IPs ${seconds}s (level ${level}).`);
+        appendLine(errFd, { id: nit, error: lastErr.message, kind: 'challenge', pauseSeconds: seconds, level, at: new Date(now).toISOString() });
+      } else {
+        log(`challenge on ${nit} during a shared pause, waiting with the others.`);
+      }
+      if (page) page.__dicabiReady = false;
     } else if (lastErr && lastErr.kind) {
       // challenge or block: keep the same NIT and wait longer each time
       backoff = Math.min(backoff ? backoff * 2 : 300, opts.maxBackoff);
