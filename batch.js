@@ -26,6 +26,8 @@ Options:
   --user-data-dir <dir>   Chrome profile dir, keeps the Cloudflare cookie across restarts
   --max-backoff <seconds> Cap for the wait after a challenge or block (default 3600)
   --limit <n>             Stop after n successful queries (for tests)
+  --done <file>           Extra NDJSON whose ids count as done (repeatable), e.g.
+                          other shards' outputs or earlier runs
 `;
 
 function parseArgs(argv) {
@@ -35,19 +37,21 @@ function parseArgs(argv) {
     retries: 3,
     maxBackoff: 3600,
     limit: Infinity,
+    done: [],
   };
   const keys = {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
     '--proxy': 'proxy', '--user-data-dir': 'userDataDir',
-    '--max-backoff': 'maxBackoff', '--limit': 'limit',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done',
   };
   for (let i = 0; i < argv.length; i++) {
     const key = keys[argv[i]];
     if (!key || i + 1 >= argv.length) {
       throw new Error(argv[i] === '--help' ? '' : `Unknown or incomplete option: ${argv[i]}`);
     }
-    opts[key] = argv[++i];
+    if (key === 'done') opts.done.push(argv[++i]);
+    else opts[key] = argv[++i];
   }
   if (!opts.input || !opts.output) throw new Error('--input and --output are required');
   for (const k of ['interval', 'retries', 'maxBackoff', 'limit']) {
@@ -68,9 +72,8 @@ function log(msg) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Read the ids already in the output file. Tolerates a truncated last line. */
-async function readDone(file) {
-  const done = new Set();
+/** Add the ids found in an NDJSON file to `done`. Tolerates partial and non-JSON lines. */
+async function readDone(file, done = new Set()) {
   if (!fs.existsSync(file)) return done;
   const rl = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
   for await (const line of rl) {
@@ -135,6 +138,12 @@ async function main() {
   const firstRun = fs.fstatSync(errFd).size === 0;
 
   const done = await readDone(opts.output);
+  const ownDone = done.size;
+  for (const file of opts.done) {
+    if (!fs.existsSync(file)) throw new Error(`--done file not found: ${file}`);
+    await readDone(file, done);
+  }
+  if (opts.done.length) log(`${ownDone} ids in output, ${done.size - ownDone} more from --done files`);
   const { nits, invalid, duplicates } = loadShard(opts, errFd, firstRun);
   const pending = nits.filter(n => !done.has(n));
   log(`shard ${opts.shard}: ${nits.length} NITs in shard (input had ${invalid} invalid, ${duplicates} duplicates), ${nits.length - pending.length} already done, ${pending.length} pending`);

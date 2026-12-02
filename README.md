@@ -87,6 +87,7 @@ On the IPXON server each outgoing IP is a local SOCKS5 proxy: `microsocks -i 127
 - **Pace:** `--interval 30` (default) is the minimum time between query starts. In the November 2026 test that gave about 5,000 queries per day across three IPs.
 - **Output:** NDJSON in the same format as `scraper.js`, plus `scrapedAt`. Each line is flushed to disk before the next query.
 - **Resume:** on restart, NITs already in the output file are skipped.
+- **Other runs:** `--done <file>` (repeatable) also skips the ids found in other NDJSON files, e.g. other shards' outputs after changing the shard count, or earlier test runs.
 - **Errors** go to `<output>.errors.ndjson`. Timeouts and site errors are retried (`--retries`, default 3), then logged and skipped for this run. A restart tries them again. A Cloudflare challenge or block keeps the same NIT and waits 5 min, doubling up to `--max-backoff` (default 1 h). A geo block stops the process with exit code 3, since that IP cannot reach DICABI.
 - **Outgoing IP:** `--proxy <url>` sets Chrome's `--proxy-server`. Without it, Chrome uses the system's route.
 - **Profile:** `--user-data-dir` keeps the Cloudflare cookie when the process restarts. The November test did not use it, the browser only lived for the run.
