@@ -70,6 +70,25 @@ $ node scraper.js 1234567-0
 Error: Invalid NIT "1234567-0" (check digit does not match).
 ```
 
+## Batch mode
+
+`batch.js` queries a list of NITs with one browser that stays open between queries, so the Cloudflare cookie is reused. Run one process per outgoing IP, each with its own shard of the list:
+
+```bash
+xvfb-run -a node batch.js --input nits.txt --output data/out-0.ndjson --shard 0/3 --user-data-dir data/chrome-0
+xvfb-run -a node batch.js --input nits.txt --output data/out-1.ndjson --shard 1/3 --user-data-dir data/chrome-1
+xvfb-run -a node batch.js --input nits.txt --output data/out-2.ndjson --shard 2/3 --user-data-dir data/chrome-2
+```
+
+- **Input:** one NIT per line, with or without dash. The list is normalized, validated and deduplicated before sharding, so a NIT never lands in two shards. Keep the input file unchanged during a run, because shards are assigned by position.
+- **Pace:** `--interval 30` (default) is the minimum time between query starts. In the November 2026 test that gave about 5,000 queries per day across three IPs.
+- **Output:** NDJSON in the same format as `scraper.js`, plus `scrapedAt`. Each line is flushed to disk before the next query.
+- **Resume:** on restart, NITs already in the output file are skipped.
+- **Errors** go to `<output>.errors.ndjson`. Timeouts and site errors are retried (`--retries`, default 3), then logged and skipped for this run. A restart tries them again. A Cloudflare challenge or block keeps the same NIT and waits 5 min, doubling up to `--max-backoff` (default 1 h). A geo block stops the process with exit code 3, since that IP cannot reach DICABI.
+- **Outgoing IP:** `--proxy <url>` sets Chrome's `--proxy-server`. Without it, Chrome uses the system's route.
+
+The output contains real names and DPI numbers. Keep it on the server, outside git (`data/` and `*.ndjson` are ignored). Output files are created with mode 600.
+
 ## How it works
 
 The DICABI website uses ASP.NET WebForms with an embedded Crystal Reports viewer. Standard HTTP requests are blocked by a WAF (Cloudflare), so the scraper uses a real browser via Puppeteer with a stealth plugin to bypass bot detection.

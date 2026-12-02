@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+/**
+ * Batch mode: query a list of NITs with one long-lived browser.
+ *
+ * Run one process per outgoing IP, each with its own shard of the input list.
+ * The browser stays open between queries so the Cloudflare cookie is reused.
+ * Output is appended as NDJSON. On restart, NITs already present in the output
+ * are skipped, so the run resumes where it stopped.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const readline = require('readline');
+const { launchBrowser, queryNit, normalizeNit, validateNit } = require('./lib/dicabi');
+
+const USAGE = `Usage: node batch.js --input <nits.txt> --output <out.ndjson> [options]
+
+Options:
+  --input <file>          NIT list, one per line (with or without dash)
+  --output <file>         NDJSON output, appended. Already present NITs are skipped
+  --errors <file>         NDJSON error log (default: <output>.errors.ndjson)
+  --shard <k/n>           Process only lines where index % n == k (default 0/1)
+  --interval <seconds>    Minimum time between query starts (default 30)
+  --retries <n>           Attempts per NIT on non-block errors (default 3)
+  --proxy <url>           Proxy for Chrome (--proxy-server), e.g. socks5://127.0.0.1:1080
+  --user-data-dir <dir>   Chrome profile dir, keeps the Cloudflare cookie across restarts
+  --max-backoff <seconds> Cap for the wait after a challenge or block (default 3600)
+  --limit <n>             Stop after n successful queries (for tests)
+`;
+
+function parseArgs(argv) {
+  const opts = {
+    shard: '0/1',
+    interval: 30,
+    retries: 3,
+    maxBackoff: 3600,
+    limit: Infinity,
+  };
+  const keys = {
+    '--input': 'input', '--output': 'output', '--errors': 'errors',
+    '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
+    '--proxy': 'proxy', '--user-data-dir': 'userDataDir',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit',
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const key = keys[argv[i]];
+    if (!key || i + 1 >= argv.length) {
+      throw new Error(argv[i] === '--help' ? '' : `Unknown or incomplete option: ${argv[i]}`);
+    }
+    opts[key] = argv[++i];
+  }
+  if (!opts.input || !opts.output) throw new Error('--input and --output are required');
+  for (const k of ['interval', 'retries', 'maxBackoff', 'limit']) {
+    opts[k] = Number(opts[k]);
+    if (!(opts[k] >= 0)) throw new Error(`Invalid --${k}`);
+  }
+  const m = String(opts.shard).match(/^(\d+)\/(\d+)$/);
+  if (!m || Number(m[1]) >= Number(m[2])) throw new Error(`Invalid --shard "${opts.shard}", expected k/n with k < n`);
+  opts.shardIndex = Number(m[1]);
+  opts.shardCount = Number(m[2]);
+  opts.errors = opts.errors || `${opts.output}.errors.ndjson`;
+  return opts;
+}
+
+function log(msg) {
+  process.stderr.write(`${new Date().toISOString()} ${msg}\n`);
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Read the ids already in the output file. Tolerates a truncated last line. */
+async function readDone(file) {
+  const done = new Set();
+  if (!fs.existsSync(file)) return done;
+  const rl = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (obj.id) done.add(obj.id);
+    } catch {
+      // partial line from a crash, the NIT gets queried again
+    }
+  }
+  return done;
+}
+
+/**
+ * Load the input, normalize, validate and dedupe the whole list, then keep this
+ * shard by position. Sharding after dedupe means a NIT never lands in two shards.
+ * Invalid NITs go to the error log only on the first run (empty log).
+ */
+function loadShard(opts, errFd, firstRun) {
+  const lines = fs.readFileSync(opts.input, 'utf8').split(/\r?\n/);
+  const seen = new Set();
+  const all = [];
+  let invalid = 0;
+  let duplicates = 0;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const nit = (line.includes('-') ? line : normalizeNit(line)).toUpperCase();
+    if (!validateNit(nit)) {
+      invalid++;
+      if (firstRun) appendLine(errFd, { id: nit, input: line, error: 'invalid NIT', at: new Date().toISOString() });
+      continue;
+    }
+    if (seen.has(nit)) { duplicates++; continue; }
+    seen.add(nit);
+    all.push(nit);
+  }
+  const nits = all.filter((_, index) => index % opts.shardCount === opts.shardIndex);
+  return { nits, invalid, duplicates };
+}
+
+/** Append one line and flush to disk, so a crash loses at most the current NIT. */
+function appendLine(fd, obj) {
+  fs.writeSync(fd, JSON.stringify(obj) + '\n');
+  fs.fsyncSync(fd);
+}
+
+async function main() {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    if (err.message) process.stderr.write(`Error: ${err.message}\n\n`);
+    process.stderr.write(USAGE);
+    process.exit(1);
+  }
+
+  fs.mkdirSync(path.dirname(path.resolve(opts.output)), { recursive: true });
+  const outFd = fs.openSync(opts.output, 'a', 0o600);
+  const errFd = fs.openSync(opts.errors, 'a', 0o600);
+  const firstRun = fs.fstatSync(errFd).size === 0;
+
+  const done = await readDone(opts.output);
+  const { nits, invalid, duplicates } = loadShard(opts, errFd, firstRun);
+  const pending = nits.filter(n => !done.has(n));
+  log(`shard ${opts.shard}: ${nits.length} NITs in shard (input had ${invalid} invalid, ${duplicates} duplicates), ${nits.length - pending.length} already done, ${pending.length} pending`);
+
+  let stopping = false;
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      if (stopping) process.exit(130);
+      stopping = true;
+      log(`${sig} received, stopping after the current NIT`);
+    });
+  }
+
+  let browser = null;
+  let page = null;
+  async function ensurePage() {
+    if (browser && browser.connected) {
+      if (page && !page.isClosed()) return page;
+      page = await browser.newPage();
+      return page;
+    }
+    if (browser) await browser.close().catch(() => {});
+    browser = await launchBrowser({ proxy: opts.proxy, userDataDir: opts.userDataDir });
+    page = await browser.newPage();
+    return page;
+  }
+
+  let ok = 0;
+  let failed = 0;
+  let lastStart = 0;
+  let backoff = 0;
+  const startedAt = Date.now();
+
+  for (let i = 0; i < pending.length && !stopping && ok < opts.limit; ) {
+    const nit = pending[i];
+
+    const wait = lastStart + opts.interval * 1000 - Date.now();
+    if (wait > 0) await sleep(wait);
+    if (stopping) break;
+    lastStart = Date.now();
+
+    let attempt = 0;
+    let result = null;
+    let lastErr = null;
+    while (attempt < opts.retries && !stopping) {
+      attempt++;
+      try {
+        result = await queryNit(await ensurePage(), nit);
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err.kind) break; // blocks are handled below, not retried in place
+        log(`${nit} attempt ${attempt}/${opts.retries} failed: ${err.message}`);
+        // a broken page or browser gets replaced on the next attempt
+        if (page) await page.close().catch(() => {});
+        page = null;
+        if (attempt < opts.retries) await sleep(opts.interval * 1000);
+      }
+    }
+
+    if (result) {
+      result.scrapedAt = new Date().toISOString();
+      appendLine(outFd, result);
+      ok++;
+      backoff = 0;
+      i++;
+    } else if (lastErr && lastErr.kind === 'geo') {
+      appendLine(errFd, { id: nit, error: lastErr.message, kind: 'geo', at: new Date().toISOString() });
+      log(`geo-blocked: ${lastErr.message} Stopping, this IP cannot reach DICABI.`);
+      process.exitCode = 3;
+      break;
+    } else if (lastErr && lastErr.kind) {
+      // challenge or block: keep the same NIT and wait longer each time
+      backoff = Math.min(backoff ? backoff * 2 : 300, opts.maxBackoff);
+      appendLine(errFd, { id: nit, error: lastErr.message, kind: lastErr.kind, backoffSeconds: backoff, at: new Date().toISOString() });
+      log(`${lastErr.kind} on ${nit}: ${lastErr.message} Waiting ${backoff}s.`);
+      await sleep(backoff * 1000);
+    } else if (lastErr) {
+      // gave up on this NIT for this run, a restart tries it again
+      appendLine(errFd, { id: nit, error: lastErr.message, attempts: attempt, at: new Date().toISOString() });
+      failed++;
+      i++;
+    }
+
+    const handled = ok + failed;
+    if (handled > 0 && handled % 50 === 0 && result) {
+      const hours = (Date.now() - startedAt) / 3600000;
+      log(`progress: ${ok} ok, ${failed} failed, ${pending.length - i} left, ${Math.round(ok / hours)}/h`);
+    }
+  }
+
+  log(`done: ${ok} ok, ${failed} failed, ${pending.length - ok - failed} not processed`);
+  if (browser) await browser.close().catch(() => {});
+  fs.closeSync(outFd);
+  fs.closeSync(errFd);
+}
+
+main().catch(err => {
+  log(`Fatal: ${err.stack || err.message}`);
+  process.exit(1);
+});

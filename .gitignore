@@ -4,3 +4,4 @@ data/
 PLAN.md
 CLAUDE.md
 
+*.ndjson
