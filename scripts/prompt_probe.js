@@ -62,9 +62,12 @@ async function main() {
             const out = buildOutput(nit, await viewerText(page));
             line.sinPrompt = true;
             line.matriculas = out.matriculas.length;
+            line.condueños = out.matriculas.reduce((s, m) => s + (m.coOwners ? m.coOwners.length : 0), 0);
+            line.nota = !!out.note;
             line.conNombre = !!out.name;
             console.log(JSON.stringify(line));
-            break; // this NIT did not give the prompt this time, no need to try combinations
+            await sleep(20000);
+            continue; // no prompt this time: the normal report is the reference, try the next combination
           }
           await page.evaluate((nitValue, g, c, d) => {
             document.querySelector('select[name="EsConsultaGeneral0DiscreteValue"]').value = g;
