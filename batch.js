@@ -186,6 +186,10 @@ async function main() {
     if (browser) await browser.close().catch(() => {});
     browser = await launchBrowser({ proxy: opts.proxy, userDataDir: opts.userDataDir, extraArgs: opts.chromeArgs });
     page = await browser.newPage();
+    // a single tab: close anything Chrome opened on its own
+    for (const other of await browser.pages()) {
+      if (other !== page) await other.close().catch(() => {});
+    }
     return page;
   }
 
