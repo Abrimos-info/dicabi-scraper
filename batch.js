@@ -207,6 +207,7 @@ async function main() {
     if (stopping) break;
     lastStart = Date.now();
 
+    const queryStart = Date.now();
     let attempt = 0;
     let result = null;
     let lastErr = null;
@@ -227,6 +228,7 @@ async function main() {
     }
 
     if (result) {
+      log(`${nit} ok ${Date.now() - queryStart}ms${attempt > 1 ? ` (attempt ${attempt})` : ''}`);
       result.scrapedAt = new Date().toISOString();
       appendLine(outFd, result);
       ok++;
