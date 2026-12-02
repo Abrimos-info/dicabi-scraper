@@ -1,0 +1,82 @@
+# 2026-12-02: corrida en modo fetch, pausa compartida e informes vacíos
+
+Continúa `2026-12-01-memoria-tres-chrome.md`. Horas en México (CST, UTC-6). Los logs del VPS están en UTC.
+
+## Resumen
+
+- `--mode fetch` quedó como modo de la corrida: 1 a 3 s por NIT y unos 300 MB por Chrome. Pasó una hora a 30 s, media hora a 15 s y media hora a 10 s en la .21 sin ningún challenge.
+- Después de unas 2 horas de tráfico, DICABI empezó a responder lento (19 a 80 s por NIT) y llegaron challenges a los POST en la .18 y la .21. Se frenó la corrida.
+- El 14% de las respuestas viene "vacío": DICABI devuelve la pantalla de parámetros de Crystal Reports en vez del informe. Es por NIT y se repite al reintentar.
+- Ahora, ante un challenge en cualquier IP, las tres hacen una pausa compartida de 5 min que se duplica si el challenge vuelve.
+
+## Cronología
+
+- **07:00** prueba programada en cron (`~/carga/probe/manana-dicabi.sh`), después de 8 h sin tráfico: un NIT por IP, .21 navigate, .21 fetch y .18 navigate. Las tres ok, sin challenges.
+- Los tres procesos de la prueba terminaron su NIT y quedaron colgados hasta el `timeout`. Causa: el proxy de `--source-ip` dejaba el túnel medio abierto (socket en `CLOSE-WAIT` hacia el puerto 5228 de Google) cuando Chrome cerraba su lado. Arreglado en f773467: cada lado cierra al otro y `batch.js` sale con `process.exit`.
+- **08:35** lanzamiento sobre la lista de Sociedad (594.782 NITs, 7 inválidos), en dos mitades: .18 en `navigate` a 30 s y .21 en `fetch` a 30 s.
+- Cada Chrome arrancó con 17 pestañas restauradas de corridas anteriores (9 `about:blank` y 8 de DICABI, varias con el iframe de Turnstile), con 529 y 754 MB de PSS y 202 MB disponibles en el VPS. Arreglado en fca67b0: antes de lanzar se borra la sesión guardada del perfil (las cookies quedan) y `batch.js` cierra toda pestaña que no sea la suya. Después: 1 pestaña, 2 renderers, 986 MB disponibles.
+- **08:40 y 08:55** la .18 (`navigate`) recibió challenges y cada uno se resolvió con una recarga en 18 s. **08:56** tres challenges seguidos en un minuto, cada uno resuelto y vuelto a aparecer en el paso siguiente del formulario. Se pasó la .18 a `fetch` a 30 s.
+- **09:35** la .21 cumplió una hora en `fetch` a 30 s: 115 ok, 0 challenges. Pasó a 15 s.
+- **10:06** media hora a 15 s: 107 ok, 0 challenges. Pasó a 10 s.
+- **10:25 a 10:45** los intervalos reales subieron a 60 y 87 s sin errores. Con la duración por NIT agregada al log (d8bb971): 19 a 80 s por NIT, contra 1 a 3 s a la mañana.
+- **10:46** la .18 recibió `challenge HTTP 403` al POST de búsqueda, aunque la página del formulario cargaba bien. **10:50** lo mismo en la .21. Se frenaron las dos. En total salieron 238 NITs por la .18 y 396 por la .21, en unas 2 h 10 min.
+- **11:15** la .20 ya no estaba bloqueada (el formulario carga normal).
+- **11:17** relanzamiento con las tres IPs en `fetch` a 15 s y la pausa compartida (02af586). Lo primero que se consultó fueron los 90 vacíos de la mañana, que pasaron a pendientes. Volvieron a salir vacíos y se frenó la corrida para revisarlos.
+
+## Challenges: qué se vio
+
+- `[hipotesis]` Cloudflare castiga la carga completa de la página en cada consulta, no los POST por `fetch`. En las mismas horas, la .18 navegando tuvo rachas de challenges y la .21 con `fetch` ninguno. Se pone a prueba con las tres IPs en `fetch`.
+- `[hipotesis]` Lo que se acumula es el tráfico de unas 2 h seguidas: primero DICABI responde más lento, después llegan challenges a los POST. Un `fetch` no puede resolver un challenge, que necesita ejecutar JavaScript en la página. Se pone a prueba con la pausa compartida, viendo si 5 min alcanzan para que vuelva a responder normal.
+- Las pestañas restauradas recargaban DICABI en cada arranque, así que sumaban pedidos de más. `[hipotesis]` Eso contribuyó a los challenges del 1/12.
+
+## Informes vacíos
+
+De 634 consultas de la mañana:
+
+- 542 (85%) "No se tienen inmuebles registrados con el nit proporcionado",
+- 2 con matrículas,
+- 90 (14%) vacías: sin nombre, matrículas ni mensaje.
+
+Las pruebas navegando con Puppeteer del 1/12 también tienen 5 vacías de 21, así que no es un efecto de `fetch`.
+
+Qué devuelve DICABI: la página del informe (unos 42 KB, contra unos 150 KB de un informe con datos), con el visor de Crystal Reports mostrando su formulario de parámetros (`crprompt=param`) en lugar del informe:
+
+```
+Parameter Field(s)
+  EsConsultaGeneral        True / False
+  Usuario                  (texto)
+  ExisteConduenios         True / False
+  ExisteDuenioEnConduenio  True / False
+  NITConduenio             (texto)
+```
+
+Crystal pide los valores cuando la aplicación arma el informe sin habérselos pasado. No hay ningún mensaje de error.
+
+Comprobaciones:
+
+- Reintento de 13 de esos NITs: 12 volvieron vacíos y 1 salió con matrículas. Es por NIT, no una falla de un intento.
+- Tres NITs que a la mañana dieron "No se tienen inmuebles" lo siguen dando. DICABI no está degradado en general.
+- `[hipotesis]` Son NITs que figuran como copropietarios, un camino que la aplicación no resuelve. Lo sugieren los nombres de los parámetros. Se pone a prueba enviando el formulario de parámetros con valores (por ejemplo `EsConsultaGeneral=True`, `Usuario=Consulta Pública`, que es lo que figura en el encabezado de los informes, y `NITConduenio` igual al NIT) y viendo si devuelve el informe.
+
+Si el 14% se mantiene, son unos 83.000 NITs de la lista.
+
+## Cambios en el código (en GitHub)
+
+- f773467: el proxy cierra los túneles cuando un lado termina.
+- fca67b0: no se restauran pestañas de corridas anteriores.
+- d8bb971: tope de 60 s por POST en `fetch` y duración de cada NIT en el log.
+- 02af586:
+  - `--pause-file`: pausa compartida entre los procesos de las IPs. Un challenge en cualquiera pausa a todas 300 s × 2^nivel (hasta `--max-backoff`). Si vuelve dentro de los 10 min siguientes a una pausa, sube el nivel, y un éxito lo reinicia. En `fetch`, después de un challenge ya no se recarga en el momento: la recarga es después de la pausa. Un bloqueo de regla sigue con la espera propia de esa IP, para no frenar a las otras.
+  - Los informes vacíos son error: su HTML se guarda en `<output>.vacios/` y el NIT queda pendiente. Al retomar, los vacíos que guardaron versiones anteriores no cuentan como hechos.
+- `scripts/ipxon-lanzar.sh`: el lanzador del VPS. Frena la corrida anterior de esa IP y lanza la nueva con la pausa compartida y las salidas de todas las IPs como `--done`.
+
+## Estado al cierre
+
+- En el VPS no corre nada. Archivos en `~/carga/dicabi/` (modo 700): `soc-18.ndjson`, `soc-20.ndjson`, `soc-21.ndjson`, sus logs `soc-log-*.txt`, sus vacíos en `soc-*.ndjson.vacios/` y `pausa.json`.
+- Hechos: 611 NITs, sin contar vacíos. Pendientes: unos 594.200.
+
+## Pendiente
+
+1. Relanzar las tres IPs en `fetch` a 15 s con la pausa compartida, y medir cuánto tiempo aguantan antes del primer challenge y cuánto dura la pausa necesaria.
+2. Probar el envío del formulario de parámetros sobre 2 o 3 NITs vacíos.
+3. A 15 s y con 3 IPs, el techo es 17.280 consultas por día: unos 34 días para la lista. A 5 s, unos 11 días y medio, pero eso depende de lo que aguante Cloudflare.

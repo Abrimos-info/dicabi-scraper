@@ -93,6 +93,9 @@ The NIT list comes from the Sociedad.info OpenSearch: `OPENSEARCH_URI=$SOCIEDAD_
 - **Errors** go to `<output>.errors.ndjson`. Timeouts and site errors are retried (`--retries`, default 3), then logged and skipped for this run. A restart tries them again. A Cloudflare challenge or block keeps the same NIT and waits 5 min, doubling up to `--max-backoff` (default 1 h). A geo block stops the process with exit code 3, since that IP cannot reach DICABI.
 - **Outgoing IP:** `--proxy <url>` sets Chrome's `--proxy-server`. Without it, Chrome uses the system's route.
 - **Mode:** `--mode navigate` (default) fills and submits the form in the tab, as `scraper.js`. `--mode fetch` loads the search page once and sends each NIT as `fetch()` POSTs from inside it: 1 to 4 s per NIT and no report rendering, but its requests do not look like navigations to Cloudflare. Under test since 2026-12-01, see `docs/`.
+- **Shared pause:** `--pause-file <file>`, the same file for the processes of all IPs. A Cloudflare challenge on any of them pauses all for 5 min, then they reload. If it comes back within 10 min of a pause, the pause doubles (up to `--max-backoff`). A success resets it.
+- **Empty reports:** when DICABI answers with the Crystal Reports parameter prompt instead of the report (no name, matriculas or message), the HTML goes to `--dump-dir` (default `<output>.vacios/`) and the NIT stays pending. See `docs/2026-12-02-corrida-fetch-pausa-y-vacios.md`.
+- **Launcher:** `scripts/ipxon-lanzar.sh <ip> <shard> <mode> [interval]` is the one used on the IPXON server.
 - **Chrome flags:** `--chrome-arg=<flag>` (repeatable). On a 2 GB server use `--chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu`, see `docs/2026-12-01-memoria-tres-chrome.md`.
 - **Profile:** `--user-data-dir` keeps the Cloudflare cookie when the process restarts. The November test did not use it, the browser only lived for the run.
 
