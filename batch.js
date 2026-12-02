@@ -248,7 +248,21 @@ async function main() {
     while (attempt < opts.retries && !stopping) {
       attempt++;
       try {
-        result = await (opts.mode === 'fetch' ? queryNitFetch : queryNit)(await ensurePage(), nit);
+        if (opts.mode === 'fetch') {
+          try {
+            result = await queryNitFetch(await ensurePage(), nit);
+          } catch (err) {
+            if (!err.empty) throw err;
+            // DICABI sometimes answers fetch with the Crystal parameter prompt;
+            // the same NIT often works navigating, so try that once in this tab
+            log(`${nit} empty by fetch, trying once navigating`);
+            page.__dicabiReady = false; // the tab leaves the search form
+            result = await queryNit(page, nit);
+            result.via = 'navigate';
+          }
+        } else {
+          result = await queryNit(await ensurePage(), nit);
+        }
         break;
       } catch (err) {
         lastErr = err;
