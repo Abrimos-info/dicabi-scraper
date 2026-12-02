@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { launchBrowser, queryNit, normalizeNit, validateNit } = require('./lib/dicabi');
+const { startSourceProxy } = require('./lib/source-proxy');
 
 const USAGE = `Usage: node batch.js --input <nits.txt> --output <out.ndjson> [options]
 
@@ -22,6 +23,7 @@ Options:
   --shard <k/n>           Process only lines where index % n == k (default 0/1)
   --interval <seconds>    Minimum time between query starts (default 30)
   --retries <n>           Attempts per NIT on non-block errors (default 3)
+  --source-ip <ip>        Send all traffic from this local IP (built-in proxy)
   --proxy <url>           Proxy for Chrome (--proxy-server), e.g. socks5://127.0.0.1:1080
   --user-data-dir <dir>   Chrome profile dir, keeps the Cloudflare cookie across restarts
   --max-backoff <seconds> Cap for the wait after a challenge or block (default 3600)
@@ -42,7 +44,7 @@ function parseArgs(argv) {
   const keys = {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
-    '--proxy': 'proxy', '--user-data-dir': 'userDataDir',
+    '--proxy': 'proxy', '--source-ip': 'sourceIp', '--user-data-dir': 'userDataDir',
     '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done',
   };
   for (let i = 0; i < argv.length; i++) {
@@ -62,6 +64,7 @@ function parseArgs(argv) {
   if (!m || Number(m[1]) >= Number(m[2])) throw new Error(`Invalid --shard "${opts.shard}", expected k/n with k < n`);
   opts.shardIndex = Number(m[1]);
   opts.shardCount = Number(m[2]);
+  if (opts.proxy && opts.sourceIp) throw new Error('Use --proxy or --source-ip, not both');
   opts.errors = opts.errors || `${opts.output}.errors.ndjson`;
   return opts;
 }
@@ -147,6 +150,13 @@ async function main() {
   const { nits, invalid, duplicates } = loadShard(opts, errFd, firstRun);
   const pending = nits.filter(n => !done.has(n));
   log(`shard ${opts.shard}: ${nits.length} NITs in shard (input had ${invalid} invalid, ${duplicates} duplicates), ${nits.length - pending.length} already done, ${pending.length} pending`);
+
+  let sourceProxy = null;
+  if (opts.sourceIp) {
+    sourceProxy = await startSourceProxy(opts.sourceIp);
+    opts.proxy = sourceProxy.url;
+    log(`outgoing IP ${opts.sourceIp} via built-in proxy ${sourceProxy.url}`);
+  }
 
   let stopping = false;
   for (const sig of ['SIGINT', 'SIGTERM']) {
@@ -237,6 +247,7 @@ async function main() {
 
   log(`done: ${ok} ok, ${failed} failed, ${pending.length - ok - failed} not processed`);
   if (browser) await browser.close().catch(() => {});
+  if (sourceProxy) sourceProxy.close();
   fs.closeSync(outFd);
   fs.closeSync(errFd);
 }

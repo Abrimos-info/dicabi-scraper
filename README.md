@@ -76,12 +76,14 @@ Error: Invalid NIT "1234567-0" (check digit does not match).
 
 ```bash
 X='xvfb-run -a -s "-screen 0 1366x900x24"'
-eval $X node batch.js --input nits.txt --output data/out-18.ndjson --shard 0/3 --proxy socks5://127.0.0.1:1018 --user-data-dir data/chrome-18
-eval $X node batch.js --input nits.txt --output data/out-20.ndjson --shard 1/3 --proxy socks5://127.0.0.1:1020 --user-data-dir data/chrome-20
-eval $X node batch.js --input nits.txt --output data/out-21.ndjson --shard 2/3 --proxy socks5://127.0.0.1:1021 --user-data-dir data/chrome-21
+eval $X node batch.js --input nits.txt --output data/out-18.ndjson --shard 0/3 --source-ip 170.80.111.18 --user-data-dir data/chrome-18
+eval $X node batch.js --input nits.txt --output data/out-20.ndjson --shard 1/3 --source-ip 170.80.111.20 --user-data-dir data/chrome-20
+eval $X node batch.js --input nits.txt --output data/out-21.ndjson --shard 2/3 --source-ip 170.80.111.21 --user-data-dir data/chrome-21
 ```
 
-On the IPXON server each outgoing IP is a local SOCKS5 proxy: `microsocks -i 127.0.0.1 -p 10NN -b 170.80.111.NN`, for .18, .20 and .21.
+Chrome cannot choose its source address, so `--source-ip` starts a small HTTP proxy inside the process (`lib/source-proxy.js`, on 127.0.0.1 with a random port) that opens every connection from that IP. The IP has to be assigned to the server. `--proxy <url>` is the alternative when the proxy lives outside.
+
+The NIT list comes from OpenSearch: `OPENSEARCH_URI=... python3 scripts/export_nits.py > nits.txt` exports the suppliers with at least one award (`guatecompras_proveedores`, `adjudicado: true`).
 
 - **Input:** one NIT per line, with or without dash. The list is normalized, validated and deduplicated before sharding, so a NIT never lands in two shards. Keep the input file unchanged during a run, because shards are assigned by position.
 - **Pace:** `--interval 30` (default) is the minimum time between query starts. In the November 2026 test that gave about 5,000 queries per day across three IPs.
