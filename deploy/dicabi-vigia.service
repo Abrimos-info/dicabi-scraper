@@ -1,0 +1,6 @@
+[Unit]
+Description=Vigia de la corrida dicabi en IPXON (estado y ajuste del intervalo)
+
+[Service]
+Type=oneshot
+ExecStart=/home/martin/dicabi-scraper/scripts/ipxon-vigia.sh
