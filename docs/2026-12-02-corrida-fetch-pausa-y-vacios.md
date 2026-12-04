@@ -90,3 +90,12 @@ Si el 14% se mantiene, son unos 83.000 NITs de la lista.
   - Con `ExisteConduenios=False`, sale el informe con las mismas matrículas y los mismos condueños (0) que el normal. Pero trae siempre la nota "El NIT … figura unicamente como copropietario(a) en los siguientes inmuebles:", que el informe normal de ese NIT no trae. No la saca ningún valor de `EsConsultaGeneral`, `ExisteDuenioEnConduenio` ni `NITConduenio` (con el NIT o vacío). `Usuario` no se probó.
 - Por eso, desde 6c29ed4, lo obtenido respondiendo el formulario lleva `"via": "parameterForm"`, los valores enviados en `parameterForm` y la nota en `parameterFormNote`, no en `note`. `scripts/migrar_parameter_form.py` convirtió los 78 informes guardados antes (copia en `.bak`).
 - Sin validar: que `ExisteConduenios=False` no esconda condueños en un NIT que sí los tiene. De 15 informes normales con matrículas, 5 traen condueños. De los recuperados por el formulario, ninguno. Para comprobarlo, al final de la corrida se pueden volver a consultar navegando los NITs `parameterForm` y comparar los que salgan sin formulario.
+
+## 3 y 4/12: servicio, vigía y pausa por IP
+
+- Desde el 2/12 la corrida es un servicio de systemd por IP (`dicabi@18/20/21`) con un vigía cada 5 min (`dicabi-vigia.timer`) que escribe `~/carga/dicabi/estado.log`.
+- Intervalo: 9 s aguantó más de 1 h limpio, 7 s 20 min limpio y 5 s recibió un challenge a los 2 min. A 7 s, el 2/12 a las 21:11 (México), la pausa llegó a nivel 2 y el vigía subió el intervalo a 9 s, donde sigue.
+- Del 3/12 00:00 al 4/12 08:42 UTC: 22.434 NITs, 0 servicios caídos. Las pausas ocuparon 110 de 380 revisiones (cerca de un tercio del tiempo), en tandas de varias horas, y llegaron a nivel 3 y 4. Las dispararon la .21 (23 veces), la .20 (14) y la .18 (2). Con la pausa compartida, la .21 frenaba a las otras dos. Ritmo en las últimas 24 h: 658 por hora. Sin pausas: unas 950.
+- 268cdad: pausa por IP (`pausa-<ip>.json`), por pedido de Martín. La compartida quedó guardada como `pausa-compartida-hasta-2026-12-04.json`.
+- Otros errores, pocos y con espera por IP: errores del servidor de DICABI ("Referencia a objeto no establecida como instancia de un objeto.", HTTP 520 de Cloudflare cuando el origen no responde).
+- Formulario de Crystal: 4.750 de 28.286 NITs (17%) salieron respondiendo el formulario. Unos 25 por IP siguen vacíos.
