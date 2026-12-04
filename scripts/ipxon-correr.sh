@@ -1,6 +1,8 @@
 #!/bin/bash
 # Corre batch.js en primer plano para una IP del VPS de IPXON. Lo usa el
 # servicio dicabi@<ip> de systemd (deploy/dicabi@.service).
+# La pausa ante un challenge es por IP (pausa-<ip>.json): desde el 2026-12-04 una IP
+# castigada ya no frena a las otras.
 #   ipxon-correr.sh IP    con SHARD (ej. 0/3), MODE (fetch) e INTERVAL (15) en el entorno
 set -u
 ip=$1
@@ -16,6 +18,6 @@ cd "$(dirname "$0")/.." || exit 1
 exec xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
   --input "$D/nits-sociedad.txt" --output "$out" --shard "$shard" \
   --source-ip "170.80.111.$ip" --user-data-dir "$D/chrome-$ip" "${done_args[@]}" \
-  --pause-file "$D/pausa.json" --mode "$mode" --interval "$interval" \
+  --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" \
   --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu \
   >> "$D/soc-log-$ip.txt" 2>&1
