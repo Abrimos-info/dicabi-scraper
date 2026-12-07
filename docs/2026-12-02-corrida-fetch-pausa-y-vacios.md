@@ -99,3 +99,10 @@ Si el 14% se mantiene, son unos 83.000 NITs de la lista.
 - 268cdad: pausa por IP (`pausa-<ip>.json`), por pedido de Martín. La compartida quedó guardada como `pausa-compartida-hasta-2026-12-04.json`.
 - Otros errores, pocos y con espera por IP: errores del servidor de DICABI ("Referencia a objeto no establecida como instancia de un objeto.", HTTP 520 de Cloudflare cuando el origen no responde).
 - Formulario de Crystal: 4.750 de 28.286 NITs (17%) salieron respondiendo el formulario. Unos 25 por IP siguen vacíos.
+
+## 7/12: disco y caché de Chrome
+
+- El disco pasó del 60% (4/12, después de instalar zram) al 65%. Lo único que crece es la caché HTTP de Chrome de cada perfil: unos 860 MB por perfil, en una base SQLite (`Default/Cache/Cache_Data/sqldb0..2`), unos 30 KB en disco por NIT hecho.
+- Tope por defecto de Chromium (`net/disk_cache/cache_util.cc` y `net/disk_cache/sql/`, leídos en `HEAD`, no en el tag 146): con entre 2 y 19,5 GB libres al abrir la caché, 800 MiB de entradas por perfil. Desaloja desde el 95% (760 MiB) hasta el 90% (720 MiB). Cuenta la suma de los 3 fragmentos, sin el WAL.
+- Medido el 7/12: 653, 608 y 612 MiB de entradas (`TotalSize` de la tabla `meta`), todavía sin desalojos: las entradas vivas más viejas son del 2/12. Las bases tienen `auto_vacuum = 0`: no se achican, pero reusan las páginas libres. Se espera que dejen de crecer cerca de 1 GB por perfil con el WAL, unos 3 GB entre los tres, con el disco cerca del 68%.
+- Desde el 7/12 el vigía anota `cache=` (MB por perfil) y `disco=` en cada línea de `estado.log`, para confirmar que se estabiliza.
