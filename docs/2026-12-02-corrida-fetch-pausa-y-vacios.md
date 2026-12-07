@@ -106,3 +106,9 @@ Si el 14% se mantiene, son unos 83.000 NITs de la lista.
 - Tope por defecto de Chromium (`net/disk_cache/cache_util.cc` y `net/disk_cache/sql/`, leídos en `HEAD`, no en el tag 146): con entre 2 y 19,5 GB libres al abrir la caché, 800 MiB de entradas por perfil. Desaloja desde el 95% (760 MiB) hasta el 90% (720 MiB). Cuenta la suma de los 3 fragmentos, sin el WAL.
 - Medido el 7/12: 653, 608 y 612 MiB de entradas (`TotalSize` de la tabla `meta`), todavía sin desalojos: las entradas vivas más viejas son del 2/12. Las bases tienen `auto_vacuum = 0`: no se achican, pero reusan las páginas libres. Se espera que dejen de crecer cerca de 1 GB por perfil con el WAL, unos 3 GB entre los tres, con el disco cerca del 68%.
 - Desde el 7/12 el vigía anota `cache=` (MB por perfil) y `disco=` en cada línea de `estado.log`, para confirmar que se estabiliza.
+
+## 7/12 tarde: fallas del sitio y espera máxima
+
+- En las últimas 12 h hubo 41 esperas: 24 fueron fallas del sitio de DICABI (12 páginas de error de ASP.NET "DataBinding…", 6 "Sitio en Mantenimiento", 3 "Referencia a objeto no establecida…" y 3 HTTP 520) y 17 challenges de Cloudflare (7 pausas de la .21 hasta nivel 3, 9 de la .20 y 1 de la .18). Entre las 3 y las 6 (México) los tres servicios no avanzaron nada.
+- Ritmo de las últimas 24 h: 554 por hora, contra 906 de la semana. Promedio de 72 h: 665 por hora.
+- Hasta entonces una falla del sitio esperaba lo mismo que un bloqueo de Cloudflare (5, 10, 20, 40 y hasta 60 minutos). Ahora las fallas del sitio esperan como máximo `--site-backoff` (600 s), y solo los bloqueos de Cloudflare llegan a 1 h.

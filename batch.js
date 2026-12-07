@@ -31,6 +31,8 @@ Options:
   --pause-file <file>     Shared with the other IPs' processes: a challenge on any
                           of them pauses all for 5 min, doubling while it repeats
   --dump-dir <dir>        Where the HTML of empty reports goes (default <output>.vacios)
+  --site-backoff <s>      Cap for the wait after a failure of the site itself, as a
+                          maintenance page or a server error (default 600)
   --mode <navigate|fetch> navigate (default): fill and submit the form in the tab.
                           fetch: send the form with fetch() from the loaded tab
   --chrome-arg <flag>     Extra Chrome flag (repeatable), e.g. --chrome-arg=--disable-gpu
@@ -48,12 +50,13 @@ function parseArgs(argv) {
     done: [],
     chromeArgs: [],
     mode: 'navigate',
+    siteBackoff: 600,
   };
   const keys = {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
     '--proxy': 'proxy', '--source-ip': 'sourceIp', '--user-data-dir': 'userDataDir',
-    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff',
   };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith('--chrome-arg=')) { opts.chromeArgs.push(argv[i].slice('--chrome-arg='.length)); continue; }
@@ -65,7 +68,7 @@ function parseArgs(argv) {
     else opts[key] = argv[++i];
   }
   if (!opts.input || !opts.output) throw new Error('--input and --output are required');
-  for (const k of ['interval', 'retries', 'maxBackoff', 'limit']) {
+  for (const k of ['interval', 'retries', 'maxBackoff', 'limit', 'siteBackoff']) {
     opts[k] = Number(opts[k]);
     if (!(opts[k] >= 0)) throw new Error(`Invalid --${k}`);
   }
@@ -318,10 +321,13 @@ async function main() {
       }
       if (page) page.__dicabiReady = false;
     } else if (lastErr && lastErr.kind) {
-      // challenge or block: keep the same NIT and wait longer each time
-      backoff = Math.min(backoff ? backoff * 2 : 300, opts.maxBackoff);
+      // challenge or block: keep the same NIT and wait longer each time.
+      // A failure of the site itself (maintenance, server error) is not a punishment
+      // from Cloudflare, so its wait is capped lower (--site-backoff).
+      const cap = lastErr.site ? Math.min(opts.siteBackoff, opts.maxBackoff) : opts.maxBackoff;
+      backoff = Math.min(backoff ? backoff * 2 : 300, cap);
       appendLine(errFd, { id: nit, error: lastErr.message, kind: lastErr.kind, backoffSeconds: backoff, at: new Date().toISOString() });
-      log(`${lastErr.kind} on ${nit}: ${lastErr.message} Waiting ${backoff}s.`);
+      log(`${lastErr.site ? 'site error' : lastErr.kind} on ${nit}: ${lastErr.message} Waiting ${backoff}s.`);
       await sleep(backoff * 1000);
     } else if (lastErr) {
       // gave up on this NIT for this run, a restart tries it again
