@@ -6,7 +6,9 @@
 set -u
 D=/home/martin/carga/dicabi
 LOG=$D/estado.log
-IPS="18 20 21"
+# las IPs de la corrida son las que tienen servicio-<n>.env (ipxon-agregar-ip.sh crea el de cada una)
+IPS=$(ls "$D"/servicio-*.env 2>/dev/null | sed -E 's/.*servicio-([0-9]+)\.env/\1/' | sort -n | tr '\n' ' ')
+N_IPS=$(wc -w <<<"$IPS")
 now=$(date -u +%Y-%m-%dT%H:%M)
 total=0
 for ip in $IPS; do total=$((total + $(wc -l < "$D/soc-$ip.ndjson" 2>/dev/null || echo 0))); done
@@ -34,7 +36,7 @@ for ip in ips:
 print(",".join(out) or "no", top)
 PY
 )
-interval=$(grep -h '^INTERVAL=' "$D/servicio-18.env" | cut -d= -f2)
+interval=$(grep -h '^INTERVAL=' "$D/servicio-${IPS%% *}.env" | cut -d= -f2)
 mem=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 # cache HTTP de Chrome por perfil (MB en disco) y uso del disco: Chrome la limita a
 # ~800 MiB de entradas por perfil (desaloja desde 760), ver docs/2026-12-02-*.md
@@ -53,5 +55,5 @@ for ip in $IPS; do
     actions="$actions reinicio dicabi@$ip;"
   fi
 done
-echo "$now total=$total$rate intervalo=${interval}s pausa=$paused servicios=$active/3 mem=${mem}MB cache=${cache}MB disco=${disk}${actions:+ ACCION:$actions}" >> "$LOG"
+echo "$now total=$total$rate intervalo=${interval}s pausa=$paused servicios=$active/$N_IPS mem=${mem}MB cache=${cache}MB disco=${disk}${actions:+ ACCION:$actions}" >> "$LOG"
 chown martin:martin "$LOG"; chmod 600 "$LOG"

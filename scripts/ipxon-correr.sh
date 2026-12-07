@@ -17,7 +17,7 @@ for f in "$D"/soc-*.ndjson; do [ "$f" != "$out" ] && [ -f "$f" ] && done_args+=(
 cd "$(dirname "$0")/.." || exit 1
 exec xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
   --input "$D/nits-sociedad.txt" --output "$out" --shard "$shard" \
-  --source-ip "170.80.111.$ip" --user-data-dir "$D/chrome-$ip" "${done_args[@]}" \
+  --source-ip "${SOURCE_IP:-170.80.111.$ip}" --user-data-dir "$D/chrome-$ip" "${done_args[@]}" \
   --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" \
   --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu \
   >> "$D/soc-log-$ip.txt" 2>&1
