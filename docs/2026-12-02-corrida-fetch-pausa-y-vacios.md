@@ -119,3 +119,9 @@ Si el 14% se mantiene, son unos 83.000 NITs de la lista.
 - Decisión de Martín: las 3 IPs se comparten entre la descarga y los usos de chocolate por los socks, sin reservar una. Si aparecen pausas nuevas hay que mirar cuánto tráfico pasó por los socks.
 - Punto de partida, al 9/12 05:00 UTC: 862 consultas por hora en las últimas 24 h, 922 en las últimas 6, y alguna IP en pausa en 52 de 278 revisiones (19%) en las últimas 24 h.
 - El vigía anota ahora `socks=<dicabi>/<guatecompras>`: conexiones por los socks en los últimos 5 min hacia cada destino. Al 9/12, 30 min de log: 0 a DICABI y 4 a `www.guatecompras.gt`, o sea que hoy los socks ya tienen algún uso en Guatecompras.
+
+## 9/12: 5 IPs
+
+- IPXON asignó `170.80.111.25` y `170.80.111.36` (factura 45345). Se sumaron con `scripts/ipxon-agregar-ip.sh 25 36`: netplan, verificación (salida por la IP, `loc=GT` y formulario de DICABI), servicios `dicabi@25` y `dicabi@36`, y reparto de la lista en 5 partes. Nada se repite, porque cada servicio salta lo que hicieron los demás.
+- Arranque en frío de un perfil de Chrome nuevo en modo `fetch`: la primera carga recibe un challenge ("Just a moment"), el servicio pausa 5 min, el primer POST vuelve a dar 403 aun con `cf_clearance` y pausa 10 min, y recién ahí sale a 9 s (13:19 a 13:35 UTC, unos 16 minutos). No es un bloqueo de la IP.
+- Antes de sumar las IPs: 121.441 NITs hechos (20,4%), 843 por hora en 24 h con 3 IPs.
