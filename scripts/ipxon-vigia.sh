@@ -38,6 +38,8 @@ print(",".join(out) or "no", top)
 PY
 )
 interval=$(grep -h '^INTERVAL=' "$D/servicio-${IPS%% *}.env" | cut -d= -f2)
+# intervalo vigente de cada IP (el adaptativo, si lo usa), en el orden de las IPs
+ahora=$(for ip in $IPS; do x=$(cat "$D/soc-$ip.ndjson.interval" 2>/dev/null); echo "${x:-$interval}"; done | paste -sd/)
 mem=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 # cache HTTP de Chrome por perfil (MB en disco) y uso del disco: Chrome la limita a
 # ~800 MiB de entradas por perfil (desaloja desde 760), ver docs/2026-12-02-*.md
@@ -61,5 +63,5 @@ for ip in $IPS; do
     actions="$actions reinicio dicabi@$ip;"
   fi
 done
-echo "$now total=$total$rate intervalo=${interval}s pausa=$paused servicios=$active/$N_IPS mem=${mem}MB cache=${cache}MB disco=${disk} socks=${socks}${actions:+ ACCION:$actions}" >> "$LOG"
+echo "$now total=$total$rate intervalo=${interval}s ahora=${ahora} pausa=$paused servicios=$active/$N_IPS mem=${mem}MB cache=${cache}MB disco=${disk} socks=${socks}${actions:+ ACCION:$actions}" >> "$LOG"
 chown martin:martin "$LOG"; chmod 600 "$LOG"

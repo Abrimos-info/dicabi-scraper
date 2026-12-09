@@ -33,6 +33,12 @@ Options:
   --dump-dir <dir>        Where the HTML of empty reports goes (default <output>.vacios)
   --site-backoff <s>      Cap for the wait after a failure of the site itself, as a
                           maintenance page or a server error (default 600)
+  --adaptive-steps <s,..> Slower intervals this IP moves up to, one step per challenge,
+                          e.g. 14,20,30 (needs --pause-file). The pause after a challenge
+                          stays at 5 min until the slowest step is reached, then it escalates.
+                          Goes back one step after --adaptive-streak ok queries in a row.
+                          The current interval is kept in <output>.interval
+  --adaptive-streak <n>   Consecutive ok queries to go back one step (default 40)
   --mode <navigate|fetch> navigate (default): fill and submit the form in the tab.
                           fetch: send the form with fetch() from the loaded tab
   --chrome-arg <flag>     Extra Chrome flag (repeatable), e.g. --chrome-arg=--disable-gpu
@@ -51,12 +57,14 @@ function parseArgs(argv) {
     chromeArgs: [],
     mode: 'navigate',
     siteBackoff: 600,
+    adaptiveSteps: '',
+    adaptiveStreak: 40,
   };
   const keys = {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
     '--proxy': 'proxy', '--source-ip': 'sourceIp', '--user-data-dir': 'userDataDir',
-    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff', '--adaptive-steps': 'adaptiveSteps', '--adaptive-streak': 'adaptiveStreak',
   };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith('--chrome-arg=')) { opts.chromeArgs.push(argv[i].slice('--chrome-arg='.length)); continue; }
@@ -68,7 +76,7 @@ function parseArgs(argv) {
     else opts[key] = argv[++i];
   }
   if (!opts.input || !opts.output) throw new Error('--input and --output are required');
-  for (const k of ['interval', 'retries', 'maxBackoff', 'limit', 'siteBackoff']) {
+  for (const k of ['interval', 'retries', 'maxBackoff', 'limit', 'siteBackoff', 'adaptiveStreak']) {
     opts[k] = Number(opts[k]);
     if (!(opts[k] >= 0)) throw new Error(`Invalid --${k}`);
   }
@@ -227,10 +235,40 @@ async function main() {
   let backoff = 0;
   const startedAt = Date.now();
 
+  // Adaptive interval: steps[0] is the base interval, the rest are slower. An IP that keeps
+  // getting challenged moves up a step instead of sitting out long pauses, and comes back
+  // down one step after a streak of ok queries. The current step survives restarts.
+  const extra = String(opts.adaptiveSteps || '').split(',').map(Number).filter(n => n > opts.interval);
+  const steps = [...new Set([opts.interval, ...extra])].sort((x, y) => x - y);
+  const adaptive = steps.length > 1 && !!opts.pauseFile;
+  const stateFile = `${opts.output}.interval`;
+  let step = 0;
+  let streak = 0;
+  if (adaptive) {
+    try {
+      const saved = Number(fs.readFileSync(stateFile, 'utf8'));
+      step = Math.max(0, steps.lastIndexOf(saved));
+    } catch {
+      // no saved step yet
+    }
+  }
+  const curInterval = () => steps[step];
+  const saveStep = () => { if (adaptive) fs.writeFileSync(stateFile, String(steps[step]), { mode: 0o600 }); };
+  const setStep = (n, why) => {
+    const was = steps[step];
+    step = n;
+    saveStep();
+    log(`adaptive interval now ${steps[step]}s (was ${was}s): ${why}`);
+  };
+  if (adaptive) {
+    saveStep();
+    log(`adaptive interval: steps ${steps.join(', ')} s, starting at ${curInterval()} s, back one step after ${opts.adaptiveStreak} ok in a row`);
+  }
+
   for (let i = 0; i < pending.length && !stopping && ok < opts.limit; ) {
     const nit = pending[i];
 
-    const wait = lastStart + opts.interval * 1000 - Date.now();
+    const wait = lastStart + curInterval() * 1000 - Date.now();
     if (wait > 0) await sleep(wait);
     if (opts.pauseFile) {
       const p = readPause(opts.pauseFile);
@@ -274,7 +312,7 @@ async function main() {
         // a broken page or browser gets replaced on the next attempt
         if (page) await page.close().catch(() => {});
         page = null;
-        if (attempt < opts.retries) await sleep(opts.interval * 1000);
+        if (attempt < opts.retries) await sleep(curInterval() * 1000);
       }
     }
 
@@ -284,6 +322,11 @@ async function main() {
       appendLine(outFd, result);
       ok++;
       backoff = 0;
+      streak++;
+      if (adaptive && step > 0 && streak >= opts.adaptiveStreak) {
+        setStep(step - 1, `${streak} ok in a row`);
+        streak = 0;
+      }
       if (opts.pauseFile) {
         const p = readPause(opts.pauseFile);
         // only a success of the IP that set the pause resets it: the others
@@ -309,9 +352,17 @@ async function main() {
       // pause every IP; escalate if the last pause ended less than 10 min ago
       const now = Date.now();
       const p = readPause(opts.pauseFile);
+      streak = 0;
       if (p.until <= now) {
+        // with adaptive steps, a challenge first moves this IP to a slower interval and
+        // the pause stays flat. Only at the slowest step does the pause escalate.
+        let flat = false;
+        if (adaptive && step < steps.length - 1) {
+          setStep(step + 1, 'challenge');
+          flat = true;
+        }
         // escalate if the last pause ended less than 10 min ago and nobody reset it
-        const level = p.until && now - p.until < 10 * 60 * 1000 ? (p.level || 0) + 1 : 0;
+        const level = !flat && p.until && now - p.until < 10 * 60 * 1000 ? (p.level || 0) + 1 : 0;
         const seconds = Math.min(300 * 2 ** level, opts.maxBackoff);
         writePause(opts.pauseFile, { until: now + seconds * 1000, level, by: opts.sourceIp || opts.shard, at: new Date(now).toISOString() });
         log(`challenge on ${nit}: ${lastErr.message} Pausing all IPs ${seconds}s (level ${level}).`);
@@ -321,6 +372,7 @@ async function main() {
       }
       if (page) page.__dicabiReady = false;
     } else if (lastErr && lastErr.kind) {
+      streak = 0;
       // challenge or block: keep the same NIT and wait longer each time.
       // A failure of the site itself (maintenance, server error) is not a punishment
       // from Cloudflare, so its wait is capped lower (--site-backoff).

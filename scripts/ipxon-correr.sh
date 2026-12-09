@@ -17,10 +17,13 @@ out="$D/soc-$ip.ndjson"
 # lo hecho por cualquier IP cuenta como hecho, aunque cambie el reparto de shards
 done_args=(--done "$D/hechos.ndjson")
 for f in "$D"/soc-*.ndjson; do [ "$f" != "$out" ] && [ -f "$f" ] && done_args+=(--done "$f"); done
+# intervalo adaptativo opcional por IP (ADAPTIVE=14,20,30 en servicio-<ip>.env): ver batch.js --adaptive-steps
+adaptive_args=()
+[ -n "${ADAPTIVE:-}" ] && adaptive_args=(--adaptive-steps "$ADAPTIVE" --adaptive-streak "${ADAPTIVE_STREAK:-40}")
 cd "$(dirname "$0")/.." || exit 1
 exec xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
   --input "$input" --output "$out" --shard "$shard" \
   --source-ip "${SOURCE_IP:-170.80.111.$ip}" --user-data-dir "$D/chrome-$ip" "${done_args[@]}" \
-  --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" \
+  --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" "${adaptive_args[@]}" \
   --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu \
   >> "$D/soc-log-$ip.txt" 2>&1
