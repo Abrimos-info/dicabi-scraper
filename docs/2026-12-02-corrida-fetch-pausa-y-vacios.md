@@ -112,3 +112,10 @@ Si el 14% se mantiene, son unos 83.000 NITs de la lista.
 - En las últimas 12 h hubo 41 esperas: 24 fueron fallas del sitio de DICABI (12 páginas de error de ASP.NET "DataBinding…", 6 "Sitio en Mantenimiento", 3 "Referencia a objeto no establecida…" y 3 HTTP 520) y 17 challenges de Cloudflare (7 pausas de la .21 hasta nivel 3, 9 de la .20 y 1 de la .18). Entre las 3 y las 6 (México) los tres servicios no avanzaron nada.
 - Ritmo de las últimas 24 h: 554 por hora, contra 906 de la semana. Promedio de 72 h: 665 por hora.
 - Hasta entonces una falla del sitio esperaba lo mismo que un bloqueo de Cloudflare (5, 10, 20, 40 y hasta 60 minutos). Ahora las fallas del sitio esperan como máximo `--site-backoff` (600 s), y solo los bloqueos de Cloudflare llegan a 1 h.
+
+## 8/12: los socks pasan a ser permanentes y se comparten las 3 IPs
+
+- El rol `ipxon-socks` de abrimos-infra reemplazó los proxies temporales `socks-18/20/21` por `microsocks@18/20/21` (permanentes, 127.0.0.1:10NN, salen por cada IP). La descarga no los usa: sale con `--source-ip`. No hubo ninguna interrupción (ritmo de 980 por hora antes del cambio y 960 después).
+- Decisión de Martín: las 3 IPs se comparten entre la descarga y los usos de chocolate por los socks, sin reservar una. Si aparecen pausas nuevas hay que mirar cuánto tráfico pasó por los socks.
+- Punto de partida, al 9/12 05:00 UTC: 862 consultas por hora en las últimas 24 h, 922 en las últimas 6, y alguna IP en pausa en 52 de 278 revisiones (19%) en las últimas 24 h.
+- El vigía anota ahora `socks=<dicabi>/<guatecompras>`: conexiones por los socks en los últimos 5 min hacia cada destino. Al 9/12, 30 min de log: 0 a DICABI y 4 a `www.guatecompras.gt`, o sea que hoy los socks ya tienen algún uso en Guatecompras.
