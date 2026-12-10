@@ -12,6 +12,9 @@ User=martin
 WorkingDirectory=/home/martin/dicabi-scraper
 EnvironmentFile=/home/martin/carga/dicabi/servicio-%i.env
 ExecStart=/home/martin/dicabi-scraper/scripts/ipxon-correr.sh %i
+# Prioridad baja: con 1 solo vCPU, cuando los Chrome se disputan la CPU el sistema (ssh, systemd,
+# el vigia, el kernel) pasa primero y el VPS sigue alcanzable
+Nice=10
 # SIGINT: batch.js termina la consulta en curso y sale
 KillSignal=SIGINT
 TimeoutStopSec=120

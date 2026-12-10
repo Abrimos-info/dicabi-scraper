@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { launchBrowser, queryNit, queryNitFetch, normalizeNit, validateNit, isEmptyOutput } = require('./lib/dicabi');
+const { launchBrowser, queryNit, queryNitFetch, normalizeNit, validateNit, isEmptyOutput, setChallengeDeadline } = require('./lib/dicabi');
 const { startSourceProxy } = require('./lib/source-proxy');
 
 const USAGE = `Usage: node batch.js --input <nits.txt> --output <out.ndjson> [options]
@@ -39,6 +39,12 @@ Options:
                           Goes back one step after --adaptive-streak ok queries in a row.
                           The current interval is kept in <output>.interval
   --adaptive-streak <n>   Consecutive ok queries to go back one step (default 40)
+  --challenge-deadline <s> Most seconds a Cloudflare challenge may take before the tab is
+                          closed and the IP pauses (default 90)
+  --restart-after <n>     Relaunch Chrome after n failures in a row that look like a sick
+                          browser (no new tab, navigation timeouts). Default 3, 0 = never
+  --max-chrome-mb <n>     Relaunch Chrome between queries when its processes use more than
+                          n MB (PSS, Linux only). Checked every 30 queries. Default 0 = off
   --mode <navigate|fetch> navigate (default): fill and submit the form in the tab.
                           fetch: send the form with fetch() from the loaded tab
   --chrome-arg <flag>     Extra Chrome flag (repeatable), e.g. --chrome-arg=--disable-gpu
@@ -59,12 +65,15 @@ function parseArgs(argv) {
     siteBackoff: 600,
     adaptiveSteps: '',
     adaptiveStreak: 40,
+    challengeDeadline: 90,
+    restartAfter: 3,
+    maxChromeMb: 0,
   };
   const keys = {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
     '--proxy': 'proxy', '--source-ip': 'sourceIp', '--user-data-dir': 'userDataDir',
-    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff', '--adaptive-steps': 'adaptiveSteps', '--adaptive-streak': 'adaptiveStreak',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff', '--adaptive-steps': 'adaptiveSteps', '--adaptive-streak': 'adaptiveStreak', '--challenge-deadline': 'challengeDeadline', '--restart-after': 'restartAfter', '--max-chrome-mb': 'maxChromeMb',
   };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith('--chrome-arg=')) { opts.chromeArgs.push(argv[i].slice('--chrome-arg='.length)); continue; }
@@ -76,7 +85,7 @@ function parseArgs(argv) {
     else opts[key] = argv[++i];
   }
   if (!opts.input || !opts.output) throw new Error('--input and --output are required');
-  for (const k of ['interval', 'retries', 'maxBackoff', 'limit', 'siteBackoff', 'adaptiveStreak']) {
+  for (const k of ['interval', 'retries', 'maxBackoff', 'limit', 'siteBackoff', 'adaptiveStreak', 'challengeDeadline', 'restartAfter', 'maxChromeMb']) {
     opts[k] = Number(opts[k]);
     if (!(opts[k] >= 0)) throw new Error(`Invalid --${k}`);
   }
@@ -162,6 +171,31 @@ function writePause(file, p) {
   fs.renameSync(tmp, file);
 }
 
+/**
+ * PSS in MB of every process started with this --user-data-dir (the browser and its
+ * children). Linux only. 0 when there is none or /proc cannot be read.
+ */
+function chromePssMb(userDataDir) {
+  let kb = 0;
+  let pids = [];
+  try {
+    pids = fs.readdirSync('/proc').filter(n => /^\d+$/.test(n));
+  } catch {
+    return 0;
+  }
+  for (const pid of pids) {
+    try {
+      const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+      if (!cmd.includes(`--user-data-dir=${userDataDir}\0`)) continue;
+      const m = fs.readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8').match(/^Pss:\s+(\d+)/m);
+      if (m) kb += Number(m[1]);
+    } catch {
+      // the process ended or is not readable
+    }
+  }
+  return Math.round(kb / 1024);
+}
+
 /** Append one line and flush to disk, so a crash loses at most the current NIT. */
 function appendLine(fd, obj) {
   fs.writeSync(fd, JSON.stringify(obj) + '\n');
@@ -211,15 +245,27 @@ async function main() {
     });
   }
 
+  setChallengeDeadline(opts.challengeDeadline * 1000);
+
   let browser = null;
   let page = null;
+  // Close Chrome for good, even if it does not answer: ask nicely, then SIGKILL its process
+  async function killBrowser() {
+    const b = browser;
+    browser = null;
+    page = null;
+    if (!b) return;
+    const proc = b.process && b.process();
+    await Promise.race([b.close().catch(() => {}), sleep(10000)]);
+    if (proc && proc.exitCode === null && !proc.killed) proc.kill('SIGKILL');
+  }
   async function ensurePage() {
     if (browser && browser.connected) {
       if (page && !page.isClosed()) return page;
       page = await browser.newPage();
       return page;
     }
-    if (browser) await browser.close().catch(() => {});
+    if (browser) await killBrowser();
     browser = await launchBrowser({ proxy: opts.proxy, userDataDir: opts.userDataDir, extraArgs: opts.chromeArgs });
     page = await browser.newPage();
     // a single tab: close anything Chrome opened on its own
@@ -233,6 +279,8 @@ async function main() {
   let failed = 0;
   let lastStart = 0;
   let backoff = 0;
+  let sickStreak = 0; // failures in a row that look like a sick browser
+  let lastValveCheck = 0;
   const startedAt = Date.now();
 
   // Adaptive interval: steps[0] is the base interval, the rest are slower. An IP that keeps
@@ -282,6 +330,15 @@ async function main() {
     if (stopping) break;
     lastStart = Date.now();
 
+    if (opts.maxChromeMb > 0 && opts.userDataDir && browser && ok > 0 && ok % 30 === 0 && ok !== lastValveCheck) {
+      lastValveCheck = ok;
+      const mb = chromePssMb(opts.userDataDir);
+      if (mb > opts.maxChromeMb) {
+        log(`chrome uses ${mb} MB (limit ${opts.maxChromeMb}), relaunching it`);
+        await killBrowser();
+      }
+    }
+
     const queryStart = Date.now();
     let attempt = 0;
     let result = null;
@@ -312,6 +369,14 @@ async function main() {
         // a broken page or browser gets replaced on the next attempt
         if (page) await page.close().catch(() => {});
         page = null;
+        if (/Failed to open a new tab|Target\.createTarget|Navigation timeout|Target closed|Session closed|Protocol error|timed out/i.test(err.message)) {
+          sickStreak++;
+          if (opts.restartAfter > 0 && sickStreak >= opts.restartAfter) {
+            log(`${sickStreak} failures in a row that look like a sick browser, relaunching Chrome`);
+            await killBrowser();
+            sickStreak = 0;
+          }
+        }
         if (attempt < opts.retries) await sleep(curInterval() * 1000);
       }
     }
@@ -322,6 +387,7 @@ async function main() {
       appendLine(outFd, result);
       ok++;
       backoff = 0;
+      sickStreak = 0;
       streak++;
       if (adaptive && step > 0 && streak >= opts.adaptiveStreak) {
         setStep(step - 1, `${streak} ok in a row`);
