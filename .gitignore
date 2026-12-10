@@ -5,3 +5,4 @@ PLAN.md
 CLAUDE.md
 
 *.ndjson
+__pycache__/
