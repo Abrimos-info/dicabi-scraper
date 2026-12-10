@@ -57,11 +57,14 @@ if [ "${maxlevel:-0}" -ge 2 ] && [ "${interval:-9}" -lt 9 ]; then
   systemctl restart $(for ip in $IPS; do echo dicabi@$ip; done)
   actions="$actions intervalo ${interval}s->9s por pausa nivel $maxlevel;"
 fi
+# una IP apagada a proposito (touch $D/apagado-<ip>) no se relanza
+off=$(for ip in $IPS; do [ -e "$D/apagado-$ip" ] && echo -n "$ip "; done)
 for ip in $IPS; do
+  [ -e "$D/apagado-$ip" ] && continue
   if ! systemctl is-active -q dicabi@$ip; then
     systemctl restart dicabi@$ip
     actions="$actions reinicio dicabi@$ip;"
   fi
 done
-echo "$now total=$total$rate intervalo=${interval}s ahora=${ahora} pausa=$paused servicios=$active/$N_IPS mem=${mem}MB cache=${cache}MB disco=${disk} socks=${socks}${actions:+ ACCION:$actions}" >> "$LOG"
+echo "$now total=$total$rate intervalo=${interval}s ahora=${ahora} pausa=$paused servicios=$active/$N_IPS mem=${mem}MB cache=${cache}MB disco=${disk} socks=${socks}${off:+ apagadas=${off% }}${actions:+ ACCION:$actions}" >> "$LOG"
 chown martin:martin "$LOG"; chmod 600 "$LOG"
