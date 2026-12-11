@@ -45,7 +45,9 @@ Options:
                           browser (no new tab, navigation timeouts). Default 3, 0 = never
   --max-chrome-mb <n>     Relaunch Chrome between queries when its processes use more than
                           n MB (PSS, Linux only). Checked every 30 queries. Default 0 = off
-  --mode <navigate|fetch> navigate (default): fill and submit the form in the tab.
+  --mode <navigate|fetch|form> navigate (default): fill and submit the form in the tab.
+                          form: navigate, answering the Crystal parameter form
+                          (ExisteConduenios=True, then False if empty)
                           fetch: send the form with fetch() from the loaded tab
   --chrome-arg <flag>     Extra Chrome flag (repeatable), e.g. --chrome-arg=--disable-gpu
   --done <file>           Extra NDJSON whose ids count as done (repeatable), e.g.
@@ -93,7 +95,7 @@ function parseArgs(argv) {
   if (!m || Number(m[1]) >= Number(m[2])) throw new Error(`Invalid --shard "${opts.shard}", expected k/n with k < n`);
   opts.shardIndex = Number(m[1]);
   opts.shardCount = Number(m[2]);
-  if (!['navigate', 'fetch'].includes(opts.mode)) throw new Error(`Invalid --mode "${opts.mode}"`);
+  if (!['navigate', 'fetch', 'form'].includes(opts.mode)) throw new Error(`Invalid --mode "${opts.mode}"`);
   if (opts.proxy && opts.sourceIp) throw new Error('Use --proxy or --source-ip, not both');
   opts.dumpDir = opts.dumpDir || `${opts.output}.vacios`;
   opts.errors = opts.errors || `${opts.output}.errors.ndjson`;
@@ -102,6 +104,18 @@ function parseArgs(argv) {
 
 function log(msg) {
   process.stderr.write(`${new Date().toISOString()} ${msg}\n`);
+}
+
+/** Navigate and answer the parameter form: True first, False if that report is empty. */
+async function queryWithForm(page, nit) {
+  try {
+    return await queryNit(page, nit, { answerPrompt: true });
+  } catch (err) {
+    if (!err.empty || !err.promptParams) throw err;
+    log(`${nit} empty with ExisteConduenios=True, trying False`);
+    page.__dicabiReady = false;
+    return await queryNit(page, nit, { answerPrompt: 'false' });
+  }
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -355,9 +369,13 @@ async function main() {
             // the same NIT often works navigating, so try that once in this tab
             log(`${nit} empty by fetch, trying once navigating`);
             page.__dicabiReady = false; // the tab leaves the search form
-            result = await queryNit(page, nit, { answerPrompt: true });
+            result = await queryWithForm(page, nit);
             result.via = result.parameterForm ? 'parameterForm' : 'navigate';
           }
+        } else if (opts.mode === 'form') {
+          const pg = await ensurePage();
+          pg.__dicabiReady = false;
+          result = await queryWithForm(pg, nit);
         } else {
           result = await queryNit(await ensurePage(), nit);
         }
