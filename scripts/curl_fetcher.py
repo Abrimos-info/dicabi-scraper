@@ -143,7 +143,8 @@ class Fetcher:
             return {"message": msg.get_text().strip()}
         viewer = soup.find(id=re.compile("CrystalReportViewer"))
         if not viewer:
-            return {"error": "no report viewer in the answer", "reload": True}
+            tail = re.sub(r"\s+", " ", soup.get_text(" "))[-160:]
+            return {"error": f"no report viewer in the answer (HTTP {r.status_code}, {len(r.text)} bytes, ends: {tail})", "reload": True}
         m = re.search(r"(\d+)\s*/\s*(\d+)", soup.get_text(" "))
         total = int(m.group(2)) if m else 1
         text = inner_text(viewer)
