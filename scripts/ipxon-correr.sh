@@ -21,26 +21,6 @@ for f in "$D"/soc-*.ndjson; do [ "$f" != "$out" ] && [ -f "$f" ] && done_args+=(
 adaptive_args=()
 [ -n "${ADAPTIVE:-}" ] && adaptive_args=(--adaptive-steps "$ADAPTIVE" --adaptive-streak "${ADAPTIVE_STREAK:-40}")
 cd "$(dirname "$0")/.." || exit 1
-# MODE=coprop: servicio de copropietarios (ver scripts/coprop_lista.py). En cada ciclo arma la lista
-# (copropiedad conocida y lo de rehacer, sin lo que ya salio con True) y corre CICLO consultas con
-# el formulario (ExisteConduenios=True primero). Su salida es soc-<ip>.ndjson, asi la descarga
-# principal salta lo que hizo. No usa lo hecho por los otros: la lista ya excluye lo que salio con True.
-if [ "$mode" = coprop ]; then
-  trap 'exit 0' INT TERM
-  lista="$D/coprop-entrada-$ip.txt"
-  while true; do
-    nice python3 scripts/coprop_lista.py "$D" "$lista" 2>> "$D/soc-log-$ip.txt"
-    if [ ! -s "$lista" ]; then echo "$(date -u +%FT%TZ) coprop: lista vacia, espero 30 min" >> "$D/soc-log-$ip.txt"; sleep 1800 & wait $!; continue; fi
-    xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
-      --input "$lista" --output "$out" --source-ip "${SOURCE_IP:-170.80.111.$ip}" --user-data-dir "$D/chrome-$ip" \
-      --pause-file "$D/pausa-$ip.json" --mode form --interval "$interval" --limit "${CICLO:-400}" \
-      --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "${MAX_CHROME_MB:-800}" \
-      --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu \
-      >> "$D/soc-log-$ip.txt" 2>&1 &
-    wait $!
-    sleep 30 & wait $!
-  done
-fi
 # Pruebas del 14/12 (todas opcionales, en servicio-<ip>.env):
 #   CHROME_URL=http://127.0.0.1:9222   usa el Chrome compartido de dicabi-chrome.service (scripts/chrome_host.js)
 #   BLOCK_RESOURCES=1                  aborta imagenes, fuentes y media en la pestana
@@ -55,6 +35,26 @@ fi
 [ -n "${BLOCK_RESOURCES:-}" ] && browser_args+=(--block-resources)
 extra_chrome=()
 for a in ${EXTRA_CHROME_ARGS:-}; do extra_chrome+=("--chrome-arg=$a"); done
+# MODE=coprop: servicio de copropietarios (ver scripts/coprop_lista.py). En cada ciclo arma la lista
+# (copropiedad conocida y lo de rehacer, sin lo que ya salio con True) y corre CICLO consultas con
+# el formulario (ExisteConduenios=True primero). Su salida es soc-<ip>.ndjson, asi la descarga
+# principal salta lo que hizo. No usa lo hecho por los otros: la lista ya excluye lo que salio con True.
+if [ "$mode" = coprop ]; then
+  trap 'exit 0' INT TERM
+  lista="$D/coprop-entrada-$ip.txt"
+  while true; do
+    nice python3 scripts/coprop_lista.py "$D" "$lista" 2>> "$D/soc-log-$ip.txt"
+    if [ ! -s "$lista" ]; then echo "$(date -u +%FT%TZ) coprop: lista vacia, espero 30 min" >> "$D/soc-log-$ip.txt"; sleep 1800 & wait $!; continue; fi
+    xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
+      --input "$lista" --output "$out" --source-ip "${SOURCE_IP:-170.80.111.$ip}" "${browser_args[@]}" \
+      --pause-file "$D/pausa-$ip.json" --mode form --interval "$interval" --limit "${CICLO:-400}" \
+      --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "$max_mb" \
+      --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu "${extra_chrome[@]}" \
+      >> "$D/soc-log-$ip.txt" 2>&1 &
+    wait $!
+    sleep 30 & wait $!
+  done
+fi
 exec xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
   --input "$input" --output "$out" --shard "$shard" \
   --source-ip "${SOURCE_IP:-170.80.111.$ip}" "${browser_args[@]}" "${done_args[@]}" \

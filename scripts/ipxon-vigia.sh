@@ -49,6 +49,13 @@ mem=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 # ~800 MiB de entradas por perfil (desaloja desde 760), ver docs/2026-12-02-*.md
 cache=$(for ip in $IPS; do du -sm "$D/chrome-$ip/Default/Cache" 2>/dev/null | cut -f1; done | paste -sd/)
 disk=$(df --output=pcent / | tail -1 | tr -d ' ')
+# Chrome compartido (dicabi-chrome.service, scripts/chrome_host.js): memoria PSS en MB de sus procesos.
+# Si pasa de HOST_MAX_MB se reinicia (los dicabi@ con CHROME_URL se reconectan solos, y cada IP vuelve
+# a pasar por el challenge de arranque porque su cookie vive en el contexto).
+host_mb=""
+if $SC is-active -q dicabi-chrome; then
+  host_mb=$(for pid in $(ps -eo pid=,cgroup= | awk '/dicabi-chrome/{print $1}'); do awk '/^Pss:/{s+=$2} END{print s+0}' /proc/$pid/smaps_rollup 2>/dev/null; done | awk '{s+=$1} END{print int(s/1024)}')
+fi
 # conexiones que pasaron por los microsocks en los ultimos 5 min, hacia DICABI y hacia Guatecompras.
 # Es trafico de otros usos de las mismas IPs (chocolate), no el de la descarga: la descarga sale con
 # --source-ip y no pasa por los socks. Sirve para atribuir pausas nuevas.
@@ -56,6 +63,11 @@ socks_log=$(journalctl -q -u 'microsocks@*' --since "5 min ago" --no-pager 2>/de
 socks="$(grep -c 'dicabienlinea' <<<"$socks_log" || true)/$(grep -c 'guatecompras' <<<"$socks_log" || true)"
 active=$($SC is-active $(for ip in $IPS; do echo dicabi@$ip; done) | grep -c '^active')
 actions=""
+HOST_MAX_MB="${HOST_MAX_MB:-1400}"
+if [ -n "$host_mb" ] && [ "$host_mb" -gt "$HOST_MAX_MB" ]; then
+  $SC restart dicabi-chrome
+  actions="$actions reinicio dicabi-chrome por memoria (${host_mb} MB > ${HOST_MAX_MB});"
+fi
 if [ "${maxlevel:-0}" -ge 2 ] && [ "${interval:-9}" -lt 9 ]; then
   sed -i 's/^INTERVAL=.*/INTERVAL=9/' $(for ip in $IPS; do echo "$D/servicio-$ip.env"; done)
   $SC restart $(for ip in $IPS; do [ -e "$D/apagado-$ip" ] || echo dicabi@$ip; done)
@@ -107,5 +119,5 @@ for ip in $IPS; do
     actions="$actions reinicio dicabi@$ip;"
   fi
 done
-echo "$now total=$total$rate intervalo=${interval}s ahora=${ahora} pausa=$paused servicios=$active/$N_IPS mem=${mem}MB cache=${cache}MB disco=${disk} socks=${socks}${off:+ apagadas=${off% }}${actions:+ ACCION:$actions}" >> "$LOG"
+echo "$now total=$total$rate intervalo=${interval}s ahora=${ahora} pausa=$paused servicios=$active/$N_IPS mem=${mem}MB cache=${cache}MB disco=${disk}${host_mb:+ host=${host_mb}MB} socks=${socks}${off:+ apagadas=${off% }}${actions:+ ACCION:$actions}" >> "$LOG"
 chown martin:martin "$LOG" 2>/dev/null || true; chmod 600 "$LOG"
