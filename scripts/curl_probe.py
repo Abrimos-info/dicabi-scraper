@@ -6,7 +6,7 @@
 Paso A: GET de la pagina de busqueda. Paso B: postback del filtro. Paso C (si hay NIT): la busqueda.
 Dice en cada paso si Cloudflare dejo pasar. No guarda el texto de los informes, solo estado y tamanos.
 """
-import json, re, sys, time
+import json, os, re, sys, time
 from bs4 import BeautifulSoup
 from curl_cffi import requests
 
@@ -64,6 +64,7 @@ if block(r):
 soup = BeautifulSoup(r.text, "html.parser")
 print("  caja de busqueda:", bool(soup.find(id="ctl00_ContentPlaceHolder1_txtDatoBuscar")))
 for nit in nits:
+    time.sleep(float(os.environ.get('PROBE_INTERVAL', '0')))
     f = form_fields(soup)
     btn = soup.find(id="ctl00_ContentPlaceHolder1_btnVerEstado")
     f.update({"__EVENTTARGET": "", "__EVENTARGUMENT": "", P + "txtDatoBuscar": nit, btn["name"] + ".x": "10", btn["name"] + ".y": "10"})
