@@ -93,8 +93,8 @@ def block_of(r):
 
 
 class Fetcher:
-    def __init__(self, ip, cookies_path, impersonate="chrome"):
-        self.ip, self.path, self.imp = ip, cookies_path, impersonate
+    def __init__(self, ip, cookies_path, impersonate="chrome", direct=False):
+        self.ip, self.path, self.imp, self.direct = ip, cookies_path, impersonate, direct
         self.reload()
 
     def reload(self):
@@ -113,17 +113,25 @@ class Fetcher:
         if (b := block_of(r)):
             return b
         soup = BeautifulSoup(r.text, "html.parser")
-        f = form_fields(soup)
-        f.update({"__EVENTTARGET": P + "ddlFiltro", "__EVENTARGUMENT": "", P + "ddlFiltro": "Nit igual a"})
-        r = s.post(URL, data=f, timeout=60)
-        if (b := block_of(r)):
-            return b
-        soup = BeautifulSoup(r.text, "html.parser")
-        btn = soup.find(id="ctl00_ContentPlaceHolder1_btnVerEstado")
-        if not soup.find(id="ctl00_ContentPlaceHolder1_txtDatoBuscar") or not btn:
-            return {"error": "no search box after filter postback", "reload": True}
-        f = form_fields(soup)
-        f.update({"__EVENTTARGET": "", "__EVENTARGUMENT": "", P + "txtDatoBuscar": nit, btn["name"] + ".x": "10", btn["name"] + ".y": "10"})
+        if self.direct:
+            # sin el postback del filtro: un pedido menos por NIT. Se manda el filtro y el NIT juntos
+            btn = soup.find(id="ctl00_ContentPlaceHolder1_btnVerEstado")
+            if not btn:
+                return {"error": "no search button on the page", "reload": True}
+            f = form_fields(soup)
+            f.update({"__EVENTTARGET": "", "__EVENTARGUMENT": "", P + "ddlFiltro": "Nit igual a", P + "txtDatoBuscar": nit, btn["name"] + ".x": "10", btn["name"] + ".y": "10"})
+        else:
+            f = form_fields(soup)
+            f.update({"__EVENTTARGET": P + "ddlFiltro", "__EVENTARGUMENT": "", P + "ddlFiltro": "Nit igual a"})
+            r = s.post(URL, data=f, timeout=60)
+            if (b := block_of(r)):
+                return b
+            soup = BeautifulSoup(r.text, "html.parser")
+            btn = soup.find(id="ctl00_ContentPlaceHolder1_btnVerEstado")
+            if not soup.find(id="ctl00_ContentPlaceHolder1_txtDatoBuscar") or not btn:
+                return {"error": "no search box after filter postback", "reload": True}
+            f = form_fields(soup)
+            f.update({"__EVENTTARGET": "", "__EVENTARGUMENT": "", P + "txtDatoBuscar": nit, btn["name"] + ".x": "10", btn["name"] + ".y": "10"})
         r = s.post(URL, data=f, timeout=60)
         if (b := block_of(r)):
             return b
@@ -159,8 +167,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ip", required=True)
     ap.add_argument("--cookies", required=True)
+    ap.add_argument("--direct", action="store_true", help="sin el postback del filtro (2 pedidos por NIT)")
+    ap.add_argument("--impersonate", default="chrome")
     a = ap.parse_args()
-    fetcher = Fetcher(a.ip, a.cookies)
+    fetcher = Fetcher(a.ip, a.cookies, a.impersonate, a.direct)
     for line in sys.stdin:
         line = line.strip()
         if not line:
