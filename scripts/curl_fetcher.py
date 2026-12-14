@@ -138,9 +138,9 @@ class Fetcher:
         if "EsConsultaGeneral0DiscreteValue" in r.text:
             return {"error": "parameter form instead of the report", "kind": "prompt"}
         soup = BeautifulSoup(r.text, "html.parser")
-        msg = soup.find(id="ctl00_ContentPlaceHolder1_lblMensaje")
-        if msg and msg.get_text().strip():
-            return {"message": msg.get_text().strip()}
+        for msg in soup.find_all(id=re.compile("^ctl00_ContentPlaceHolder1_lblMensaje")):
+            if msg.get_text().strip():
+                return {"message": msg.get_text().strip()}
         viewer = soup.find(id=re.compile("CrystalReportViewer"))
         if not viewer:
             tail = re.sub(r"\s+", " ", soup.get_text(" "))[-160:]
