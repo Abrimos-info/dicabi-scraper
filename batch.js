@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { launchBrowser, queryNit, queryNitFetch, normalizeNit, validateNit, isEmptyOutput, setChallengeDeadline } = require('./lib/dicabi');
+const { launchBrowser, connectBrowser, queryNit, queryNitFetch, normalizeNit, validateNit, isEmptyOutput, setChallengeDeadline } = require('./lib/dicabi');
 const { startSourceProxy } = require('./lib/source-proxy');
 
 const USAGE = `Usage: node batch.js --input <nits.txt> --output <out.ndjson> [options]
@@ -49,6 +49,10 @@ Options:
                           form: navigate, answering the Crystal parameter form
                           (ExisteConduenios=True, then False if empty)
                           fetch: send the form with fetch() from the loaded tab
+  --browser-url <url>     Use the Chrome that scripts/chrome_host.js keeps open (e.g.
+                          http://127.0.0.1:9222) with its own context and this IP's proxy,
+                          instead of launching one. --user-data-dir and the PSS valve do not apply
+  --block-resources       Abort image, font and media requests in the tab (less CPU)
   --chrome-arg <flag>     Extra Chrome flag (repeatable), e.g. --chrome-arg=--disable-gpu
   --done <file>           Extra NDJSON whose ids count as done (repeatable), e.g.
                           other shards' outputs or earlier runs
@@ -75,10 +79,11 @@ function parseArgs(argv) {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
     '--proxy': 'proxy', '--source-ip': 'sourceIp', '--user-data-dir': 'userDataDir',
-    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff', '--adaptive-steps': 'adaptiveSteps', '--adaptive-streak': 'adaptiveStreak', '--challenge-deadline': 'challengeDeadline', '--restart-after': 'restartAfter', '--max-chrome-mb': 'maxChromeMb',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff', '--adaptive-steps': 'adaptiveSteps', '--adaptive-streak': 'adaptiveStreak', '--challenge-deadline': 'challengeDeadline', '--restart-after': 'restartAfter', '--max-chrome-mb': 'maxChromeMb', '--browser-url': 'browserUrl',
   };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith('--chrome-arg=')) { opts.chromeArgs.push(argv[i].slice('--chrome-arg='.length)); continue; }
+    if (argv[i] === '--block-resources') { opts.blockResources = true; continue; }
     const key = keys[argv[i]];
     if (!key || i + 1 >= argv.length) {
       throw new Error(argv[i] === '--help' ? '' : `Unknown or incomplete option: ${argv[i]}`);
@@ -273,15 +278,28 @@ async function main() {
     await Promise.race([b.close().catch(() => {}), sleep(10000)]);
     if (proc && proc.exitCode === null && !proc.killed) proc.kill('SIGKILL');
   }
+  // images, fonts and media are not needed to read the report: skipping them saves CPU
+  async function prepareTab(tab) {
+    if (opts.blockResources) {
+      await tab.setRequestInterception(true);
+      tab.on('request', req => {
+        if (['image', 'font', 'media'].includes(req.resourceType())) req.abort().catch(() => {});
+        else req.continue().catch(() => {});
+      });
+    }
+    return tab;
+  }
   async function ensurePage() {
     if (browser && browser.connected) {
       if (page && !page.isClosed()) return page;
-      page = await browser.newPage();
+      page = await prepareTab(await browser.newPage());
       return page;
     }
     if (browser) await killBrowser();
-    browser = await launchBrowser({ proxy: opts.proxy, userDataDir: opts.userDataDir, extraArgs: opts.chromeArgs });
-    page = await browser.newPage();
+    browser = opts.browserUrl
+      ? await connectBrowser({ url: opts.browserUrl, proxy: opts.proxy })
+      : await launchBrowser({ proxy: opts.proxy, userDataDir: opts.userDataDir, extraArgs: opts.chromeArgs });
+    page = await prepareTab(await browser.newPage());
     // a single tab: close anything Chrome opened on its own
     for (const other of await browser.pages()) {
       if (other !== page) await other.close().catch(() => {});

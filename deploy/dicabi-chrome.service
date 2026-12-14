@@ -1,0 +1,19 @@
+# Chrome compartido por dicabi@<ip> que tengan CHROME_URL en su servicio-<ip>.env (prueba del 14/12).
+#   sudo cp deploy/dicabi-chrome.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now dicabi-chrome
+[Unit]
+Description=Chrome compartido de dicabi-scraper (127.0.0.1:9222)
+After=network-online.target
+
+[Service]
+User=martin
+WorkingDirectory=/home/martin/dicabi-scraper
+ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 1366x900x24" /usr/bin/node scripts/chrome_host.js --port 9222 --user-data-dir /home/martin/carga/dicabi/chrome-host --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu
+Nice=10
+KillSignal=SIGINT
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

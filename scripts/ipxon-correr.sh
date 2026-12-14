@@ -41,10 +41,24 @@ if [ "$mode" = coprop ]; then
     sleep 30 & wait $!
   done
 fi
+# Pruebas del 14/12 (todas opcionales, en servicio-<ip>.env):
+#   CHROME_URL=http://127.0.0.1:9222   usa el Chrome compartido de dicabi-chrome.service (scripts/chrome_host.js)
+#   BLOCK_RESOURCES=1                  aborta imagenes, fuentes y media en la pestana
+#   EXTRA_CHROME_ARGS="--flag1 --flag2" banderas de Chrome extra
+browser_args=(--user-data-dir "$D/chrome-$ip")
+max_mb=${MAX_CHROME_MB:-800}
+if [ -n "${CHROME_URL:-}" ]; then
+  browser_args=(--browser-url "$CHROME_URL")
+  max_mb=0
+  for _ in $(seq 1 60); do curl -fsS -m 3 "$CHROME_URL/json/version" >/dev/null 2>&1 && break; sleep 2; done
+fi
+[ -n "${BLOCK_RESOURCES:-}" ] && browser_args+=(--block-resources)
+extra_chrome=()
+for a in ${EXTRA_CHROME_ARGS:-}; do extra_chrome+=("--chrome-arg=$a"); done
 exec xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
   --input "$input" --output "$out" --shard "$shard" \
-  --source-ip "${SOURCE_IP:-170.80.111.$ip}" --user-data-dir "$D/chrome-$ip" "${done_args[@]}" \
+  --source-ip "${SOURCE_IP:-170.80.111.$ip}" "${browser_args[@]}" "${done_args[@]}" \
   --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" "${adaptive_args[@]}" \
-  --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "${MAX_CHROME_MB:-800}" \
-  --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu \
+  --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "$max_mb" \
+  --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu "${extra_chrome[@]}" \
   >> "$D/soc-log-$ip.txt" 2>&1
