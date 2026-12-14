@@ -42,6 +42,7 @@ print(",".join(out) or "no", top)
 PY
 )
 interval=$(grep -h '^INTERVAL=' "$D/servicio-${IPS%% *}.env" | cut -d= -f2)
+mode0=$(grep -h '^MODE=' "$D/servicio-${IPS%% *}.env" | cut -d= -f2)
 # intervalo vigente de cada IP (el adaptativo, si lo usa), en el orden de las IPs
 ahora=$(for ip in $IPS; do x=$(cat "$D/soc-$ip.ndjson.interval" 2>/dev/null); echo "${x:-$interval}"; done | paste -sd/)
 mem=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
@@ -68,7 +69,8 @@ if [ -n "$host_mb" ] && [ "$host_mb" -gt "$HOST_MAX_MB" ]; then
   $SC restart dicabi-chrome
   actions="$actions reinicio dicabi-chrome por memoria (${host_mb} MB > ${HOST_MAX_MB});"
 fi
-if [ "${maxlevel:-0}" -ge 2 ] && [ "${interval:-9}" -lt 9 ]; then
+# (no aplica al modo curl: ahi el intervalo de 5 s es decision de Martin, y las pausas escalan solas)
+if [ "${maxlevel:-0}" -ge 2 ] && [ "${interval:-9}" -lt 9 ] && [ "${mode0:-}" != curl ]; then
   sed -i 's/^INTERVAL=.*/INTERVAL=9/' $(for ip in $IPS; do echo "$D/servicio-$ip.env"; done)
   $SC restart $(for ip in $IPS; do [ -e "$D/apagado-$ip" ] || echo dicabi@$ip; done)
   actions="$actions intervalo ${interval}s->9s por pausa nivel $maxlevel;"
