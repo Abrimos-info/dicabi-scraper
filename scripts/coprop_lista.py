@@ -23,14 +23,15 @@ files = [f for f in glob.glob(d + "/soc-*.ndjson") + [d + "/hechos.ndjson"]
          if not f.endswith(".errors.ndjson") and os.path.exists(f)]
 for f in files:
     for line in open(f, errors="replace"):
-        if "coOwners" not in line and "parameterForm\"" not in line:
+        if "coOwners" not in line and "parameterForm\"" not in line and "\"via\":\"curl\"" not in line:
             continue
         try:
             o = json.loads(line)
         except Exception:
             continue
         pf = o.get("parameterForm")
-        if isinstance(pf, dict) and pf.get("ExisteConduenios") is True:
+        # ya rehecho: formulario con True, o informe normal de sesion nueva (via curl)
+        if (isinstance(pf, dict) and pf.get("ExisteConduenios") is True) or o.get("via") == "curl":
             true_done.add(norm(o["id"]))
         cos = [c for m in o.get("matriculas", []) for c in m.get("coOwners", [])]
         if cos:

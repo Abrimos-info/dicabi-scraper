@@ -27,12 +27,17 @@ cd "$(dirname "$0")/.." || exit 1
 #   EXTRA_CHROME_ARGS="--flag1 --flag2" banderas de Chrome extra
 browser_args=(--user-data-dir "$D/chrome-$ip")
 max_mb=${MAX_CHROME_MB:-800}
-if [ -n "${CHROME_URL:-}" ]; then
+if [ -n "${CHROME_URL:-}" ] && [ "$mode" != curl ]; then
   browser_args=(--browser-url "$CHROME_URL")
   max_mb=0
   for _ in $(seq 1 60); do curl -fsS -m 3 "$CHROME_URL/json/version" >/dev/null 2>&1 && break; sleep 2; done
 fi
 [ -n "${BLOCK_RESOURCES:-}" ] && browser_args+=(--block-resources)
+# MODE=curl: sin navegador por consulta (scripts/curl_fetcher.py). Chrome solo saca la cookie de Cloudflare
+curl_args=()
+if [ "$mode" = curl ] || [ "$mode" = coprop ]; then
+  curl_args=(--cookies-file "$D/cookies-$ip.json" --curl-python "${CURL_PYTHON:-$HOME/dicabi-venv/bin/python}")
+fi
 extra_chrome=()
 for a in ${EXTRA_CHROME_ARGS:-}; do extra_chrome+=("--chrome-arg=$a"); done
 # MODE=coprop: servicio de copropietarios (ver scripts/coprop_lista.py). En cada ciclo arma la lista
@@ -47,7 +52,7 @@ if [ "$mode" = coprop ]; then
     if [ ! -s "$lista" ]; then echo "$(date -u +%FT%TZ) coprop: lista vacia, espero 30 min" >> "$D/soc-log-$ip.txt"; sleep 1800 & wait $!; continue; fi
     xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
       --input "$lista" --output "$out" --source-ip "${SOURCE_IP:-170.80.111.$ip}" "${browser_args[@]}" \
-      --pause-file "$D/pausa-$ip.json" --mode form --interval "$interval" --limit "${CICLO:-400}" \
+      --pause-file "$D/pausa-$ip.json" --mode "${COPROP_MODE:-curl}" --interval "$interval" --limit "${CICLO:-400}" "${curl_args[@]}" \
       --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "$max_mb" \
       --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu "${extra_chrome[@]}" \
       >> "$D/soc-log-$ip.txt" 2>&1 &
@@ -58,7 +63,7 @@ fi
 exec xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
   --input "$input" --output "$out" --shard "$shard" \
   --source-ip "${SOURCE_IP:-170.80.111.$ip}" "${browser_args[@]}" "${done_args[@]}" \
-  --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" "${adaptive_args[@]}" \
+  --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" "${adaptive_args[@]}" "${curl_args[@]}" \
   --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "$max_mb" \
   --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu "${extra_chrome[@]}" \
   >> "$D/soc-log-$ip.txt" 2>&1

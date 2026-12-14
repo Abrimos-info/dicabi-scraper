@@ -11,8 +11,9 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { launchBrowser, connectBrowser, queryNit, queryNitFetch, normalizeNit, validateNit, isEmptyOutput, setChallengeDeadline } = require('./lib/dicabi');
+const { launchBrowser, connectBrowser, solveChallenge, buildOutput, queryNit, queryNitFetch, normalizeNit, validateNit, isEmptyOutput, setChallengeDeadline } = require('./lib/dicabi');
 const { startSourceProxy } = require('./lib/source-proxy');
+const { spawn } = require('child_process');
 
 const USAGE = `Usage: node batch.js --input <nits.txt> --output <out.ndjson> [options]
 
@@ -45,13 +46,20 @@ Options:
                           browser (no new tab, navigation timeouts). Default 3, 0 = never
   --max-chrome-mb <n>     Relaunch Chrome between queries when its processes use more than
                           n MB (PSS, Linux only). Checked every 30 queries. Default 0 = off
-  --mode <navigate|fetch|form> navigate (default): fill and submit the form in the tab.
+  --mode <navigate|fetch|form|curl> navigate (default): fill and submit the form in the tab.
+                          curl: no browser. scripts/curl_fetcher.py (curl_cffi) sends the requests with a
+                          new ASP.NET session per NIT, from --source-ip. Chrome opens only to get the
+                          Cloudflare cookie at the start and after a challenge or a pause
                           form: navigate, answering the Crystal parameter form
                           (ExisteConduenios=True, then False if empty)
                           fetch: send the form with fetch() from the loaded tab
   --browser-url <url>     Use the Chrome that scripts/chrome_host.js keeps open (e.g.
                           http://127.0.0.1:9222) with its own context and this IP's proxy,
                           instead of launching one. --user-data-dir and the PSS valve do not apply
+  --cookies-file <file>   For --mode curl: where Chrome saves the Cloudflare cookie for the helper
+                          (default <output>.cookies.json, mode 600)
+  --curl-python <python>  For --mode curl: python with curl_cffi and beautifulsoup4 installed
+                          (default $CURL_PYTHON or python3)
   --block-resources       Abort image, font and media requests in the tab (less CPU)
   --chrome-arg <flag>     Extra Chrome flag (repeatable), e.g. --chrome-arg=--disable-gpu
   --done <file>           Extra NDJSON whose ids count as done (repeatable), e.g.
@@ -79,7 +87,7 @@ function parseArgs(argv) {
     '--input': 'input', '--output': 'output', '--errors': 'errors',
     '--shard': 'shard', '--interval': 'interval', '--retries': 'retries',
     '--proxy': 'proxy', '--source-ip': 'sourceIp', '--user-data-dir': 'userDataDir',
-    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff', '--adaptive-steps': 'adaptiveSteps', '--adaptive-streak': 'adaptiveStreak', '--challenge-deadline': 'challengeDeadline', '--restart-after': 'restartAfter', '--max-chrome-mb': 'maxChromeMb', '--browser-url': 'browserUrl',
+    '--max-backoff': 'maxBackoff', '--limit': 'limit', '--done': 'done', '--mode': 'mode', '--pause-file': 'pauseFile', '--dump-dir': 'dumpDir', '--site-backoff': 'siteBackoff', '--adaptive-steps': 'adaptiveSteps', '--adaptive-streak': 'adaptiveStreak', '--challenge-deadline': 'challengeDeadline', '--restart-after': 'restartAfter', '--max-chrome-mb': 'maxChromeMb', '--browser-url': 'browserUrl', '--cookies-file': 'cookiesFile', '--curl-python': 'curlPython',
   };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith('--chrome-arg=')) { opts.chromeArgs.push(argv[i].slice('--chrome-arg='.length)); continue; }
@@ -100,8 +108,11 @@ function parseArgs(argv) {
   if (!m || Number(m[1]) >= Number(m[2])) throw new Error(`Invalid --shard "${opts.shard}", expected k/n with k < n`);
   opts.shardIndex = Number(m[1]);
   opts.shardCount = Number(m[2]);
-  if (!['navigate', 'fetch', 'form'].includes(opts.mode)) throw new Error(`Invalid --mode "${opts.mode}"`);
+  if (!['navigate', 'fetch', 'form', 'curl'].includes(opts.mode)) throw new Error(`Invalid --mode "${opts.mode}"`);
   if (opts.proxy && opts.sourceIp) throw new Error('Use --proxy or --source-ip, not both');
+  opts.cookiesFile = opts.cookiesFile || `${opts.output}.cookies.json`;
+  opts.curlPython = opts.curlPython || process.env.CURL_PYTHON || 'python3';
+  if (opts.mode === 'curl' && !opts.sourceIp) throw new Error('--mode curl needs --source-ip');
   opts.dumpDir = opts.dumpDir || `${opts.output}.vacios`;
   opts.errors = opts.errors || `${opts.output}.errors.ndjson`;
   return opts;
@@ -307,6 +318,91 @@ async function main() {
     return page;
   }
 
+  // ---- --mode curl: no browser per query. A python helper (scripts/curl_fetcher.py) sends the
+  // requests; Chrome opens only to get the Cloudflare cookie and then closes.
+  let helper = null;
+  let needCookies = opts.mode === 'curl';
+  function startHelper() {
+    const proc = spawn(opts.curlPython, [path.join(__dirname, 'scripts', 'curl_fetcher.py'), '--ip', opts.sourceIp, '--cookies', opts.cookiesFile], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const h = { proc, waiting: null };
+    readline.createInterface({ input: proc.stdout }).on('line', line => {
+      const w = h.waiting;
+      h.waiting = null;
+      if (!w) return;
+      try { w.resolve(JSON.parse(line)); } catch (e) { w.reject(e); }
+    });
+    proc.on('exit', () => {
+      if (h.waiting) { h.waiting.reject(new Error('curl helper exited')); h.waiting = null; }
+      if (helper === h) helper = null;
+    });
+    return h;
+  }
+  function helperCall(req, ms = 120000) {
+    if (!helper) helper = startHelper();
+    const h = helper;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { h.waiting = null; h.proc.kill('SIGKILL'); reject(new Error('curl helper timed out')); }, ms);
+      h.waiting = { resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } };
+      h.proc.stdin.write(JSON.stringify(req) + '\n');
+    });
+  }
+  function killHelper() {
+    if (helper) { helper.proc.kill('SIGKILL'); helper = null; }
+  }
+  // Open Chrome, pass the Cloudflare challenge if there is one, save the cookies and close Chrome
+  async function harvestCookies() {
+    const t0 = Date.now();
+    const b = await launchBrowser({ proxy: opts.proxy, userDataDir: opts.userDataDir, extraArgs: opts.chromeArgs });
+    try {
+      const pg = await b.newPage();
+      await pg.goto('https://dicabienlinea.minfin.gob.gt/dicabi_enlinea/ConsultaEdoMat.aspx', { waitUntil: 'networkidle2', timeout: 60000 }).catch(() => {});
+      if (/moment/i.test(await pg.title()) && !(await solveChallenge(pg))) {
+        const err = new Error('challenge not solved while getting the cookie');
+        err.kind = 'challenge';
+        throw err;
+      }
+      if (!(await pg.$('#ctl00_ContentPlaceHolder1_ddlFiltro'))) {
+        const err = new Error(`no search form while getting the cookie, title "${await pg.title()}"`);
+        if (/permitido/i.test(await pg.content())) err.kind = 'geo';
+        else err.kind = 'block';
+        throw err;
+      }
+      const cookies = await pg.cookies();
+      fs.writeFileSync(opts.cookiesFile, JSON.stringify({ ip: opts.sourceIp, ua: await b.userAgent(), at: new Date().toISOString(), cookies }), { mode: 0o600 });
+      log(`cookie saved in ${Date.now() - t0}ms (${cookies.map(c => c.name).join(', ')})`);
+    } finally {
+      const proc = b.process && b.process();
+      await Promise.race([b.close().catch(() => {}), sleep(10000)]);
+      if (proc && proc.exitCode === null && !proc.killed) proc.kill('SIGKILL');
+    }
+  }
+  async function queryCurl(nit) {
+    if (needCookies || !fs.existsSync(opts.cookiesFile)) {
+      await harvestCookies();
+      needCookies = false;
+      killHelper();
+    }
+    const r = await helperCall({ id: nit });
+    if (r.error) {
+      const err = new Error(r.error);
+      if (r.kind) err.kind = r.kind;
+      if (r.site) err.site = true;
+      if (r.kind === 'challenge' || r.kind === 'block') needCookies = true;
+      if (r.reload) killHelper();
+      throw err;
+    }
+    if (r.message) return { id: nit, idType: 'NIT', properties: [], message: r.message, via: 'curl' };
+    const output = buildOutput(nit, r.text);
+    if (isEmptyOutput(output)) {
+      const err = new Error('empty report: no name, matriculas or message');
+      err.empty = true;
+      err.html = r.text;
+      throw err;
+    }
+    output.via = 'curl';
+    return output;
+  }
+
   let ok = 0;
   let failed = 0;
   let lastStart = 0;
@@ -357,6 +453,7 @@ async function main() {
         while (!stopping && Date.now() < readPause(opts.pauseFile).until) await sleep(5000);
         // refresh the search page after the pause
         if (page) page.__dicabiReady = false;
+        if (opts.mode === 'curl') needCookies = true; // the cookie may have expired meanwhile
       }
     }
     if (stopping) break;
@@ -378,7 +475,9 @@ async function main() {
     while (attempt < opts.retries && !stopping) {
       attempt++;
       try {
-        if (opts.mode === 'fetch') {
+        if (opts.mode === 'curl') {
+          result = await queryCurl(nit);
+        } else if (opts.mode === 'fetch') {
           try {
             result = await queryNitFetch(await ensurePage(), nit);
           } catch (err) {
@@ -498,6 +597,7 @@ async function main() {
   }
 
   log(`done: ${ok} ok, ${failed} failed, ${pending.length - ok - failed} not processed`);
+  killHelper();
   if (browser) await browser.close().catch(() => {});
   if (sourceProxy) sourceProxy.close();
   fs.closeSync(outFd);
