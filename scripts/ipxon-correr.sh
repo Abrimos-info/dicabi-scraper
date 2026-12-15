@@ -40,30 +40,49 @@ if [ "$mode" = curl ] || [ "$mode" = coprop ]; then
 fi
 extra_chrome=()
 for a in ${EXTRA_CHROME_ARGS:-}; do extra_chrome+=("--chrome-arg=$a"); done
-# MODE=coprop: servicio de copropietarios (ver scripts/coprop_lista.py). En cada ciclo arma la lista
-# (copropiedad conocida y lo de rehacer, sin lo que ya salio con True) y corre CICLO consultas con
-# el formulario (ExisteConduenios=True primero). Su salida es soc-<ip>.ndjson, asi la descarga
-# principal salta lo que hizo. No usa lo hecho por los otros: la lista ya excluye lo que salio con True.
-if [ "$mode" = coprop ]; then
+# Servicio de copropietarios (scripts/coprop_lista.py). En cada ciclo arma la lista (copropiedad conocida,
+# despues lo de rehacer, sin lo que ya salio con informe de sesion nueva) y corre CICLO consultas. Su salida
+# es soc-<ip>.ndjson, asi la descarga principal salta lo que hizo.
+# Varias IPs pueden hacerlo a la vez: cada una anota que sigue viva (coprop-vivo-<ip>, cada 10 min) y la
+# lista se reparte por hash del NIT entre las que estan vivas, asi no consultan lo mismo.
+# MODE=coprop arranca asi. MODE=curl pasa a esto cuando termina su parte de la descarga principal
+# (batch.js sale con codigo 10), salvo AUTO_COPROP=0 en servicio-<ip>.env.
+coprop_loop() {
   trap 'exit 0' INT TERM
-  lista="$D/coprop-entrada-$ip.txt"
+  local lista="$D/coprop-entrada-$ip.txt" marcador="$D/coprop-vivo-$ip" beat
+  (while true; do touch "$marcador"; sleep 600; done) &
+  beat=$!
+  trap 'kill $beat 2>/dev/null; exit 0' INT TERM EXIT
+  echo "$(date -u +%FT%TZ) copropietarios: esta IP trabaja en la cola" >> "$D/soc-log-$ip.txt"
   while true; do
-    nice python3 scripts/coprop_lista.py "$D" "$lista" 2>> "$D/soc-log-$ip.txt"
+    touch "$marcador"
+    nice python3 scripts/coprop_lista.py "$D" "$lista" --ip "$ip" 2>> "$D/soc-log-$ip.txt"
     if [ ! -s "$lista" ]; then echo "$(date -u +%FT%TZ) coprop: lista vacia, espero 30 min" >> "$D/soc-log-$ip.txt"; sleep 1800 & wait $!; continue; fi
     xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
       --input "$lista" --output "$out" --source-ip "${SOURCE_IP:-170.80.111.$ip}" "${browser_args[@]}" \
-      --pause-file "$D/pausa-$ip.json" --mode "${COPROP_MODE:-curl}" --interval "$interval" --limit "${CICLO:-400}" "${curl_args[@]}" \
+      --pause-file "$D/pausa-$ip.json" --mode "${COPROP_MODE:-curl}" --interval "$interval" --limit "${CICLO:-200}" "${curl_args[@]}" \
       --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "$max_mb" \
       --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu "${extra_chrome[@]}" \
       >> "$D/soc-log-$ip.txt" 2>&1 &
     wait $!
     sleep 30 & wait $!
   done
+}
+[ "$mode" = coprop ] && coprop_loop
+
+main_cmd=(xvfb-run -a -s "-screen 0 1366x900x24" node batch.js
+  --input "$input" --output "$out" --shard "$shard"
+  --source-ip "${SOURCE_IP:-170.80.111.$ip}" "${browser_args[@]}" "${done_args[@]}"
+  --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" "${adaptive_args[@]}" "${curl_args[@]}"
+  --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "$max_mb"
+  --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu "${extra_chrome[@]}")
+if [ "$mode" = curl ] && [ "${AUTO_COPROP:-1}" = 1 ]; then
+  trap 'exit 0' INT TERM
+  "${main_cmd[@]}" >> "$D/soc-log-$ip.txt" 2>&1 &
+  wait $!
+  code=$?
+  # 10 = termino su parte de la lista (no lo paro el servicio ni un error)
+  [ "$code" = 10 ] && coprop_loop
+  exit "$code"
 fi
-exec xvfb-run -a -s "-screen 0 1366x900x24" node batch.js \
-  --input "$input" --output "$out" --shard "$shard" \
-  --source-ip "${SOURCE_IP:-170.80.111.$ip}" "${browser_args[@]}" "${done_args[@]}" \
-  --pause-file "$D/pausa-$ip.json" --mode "$mode" --interval "$interval" "${adaptive_args[@]}" "${curl_args[@]}" \
-  --challenge-deadline "${CHALLENGE_DEADLINE:-90}" --max-chrome-mb "$max_mb" \
-  --chrome-arg=--disable-features=site-per-process,IsolateOrigins --chrome-arg=--disable-gpu "${extra_chrome[@]}" \
-  >> "$D/soc-log-$ip.txt" 2>&1
+exec "${main_cmd[@]}" >> "$D/soc-log-$ip.txt" 2>&1

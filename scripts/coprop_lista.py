@@ -6,11 +6,15 @@ copropietarios y los copropietarios mismos), 2) la lista de rehacer (informes po
 formulario hechos con ExisteConduenios=False). Se excluye lo que ya salio con True.
 Se vuelve a correr en cada ciclo, asi entran los copropietarios nuevos de la descarga principal.
 
-  coprop_lista.py DIR SALIDA     DIR = ~/carga/dicabi
+  coprop_lista.py DIR SALIDA [--ip IP]    DIR = ~/carga/dicabi
+
+Con --ip, la lista se reparte entre las IPs que estan haciendo copropietarios: las que tienen un archivo
+coprop-vivo-<ip> tocado en los ultimos 30 min. Cada una se queda con los NITs cuyo crc32 % N sea su posicion.
 """
-import glob, json, os, re, sys
+import glob, json, os, re, sys, time, zlib
 
 d, out = sys.argv[1], sys.argv[2]
+ip = sys.argv[sys.argv.index("--ip") + 1] if "--ip" in sys.argv else None
 
 
 def norm(s):
@@ -49,6 +53,17 @@ for grupo in (sorted(holders), sorted(coowners), rehacer):
         if nit not in seen:
             seen.add(nit)
             lista.append(nit)
+if ip:
+    vivas = sorted(
+        os.path.basename(f)[len("coprop-vivo-"):]
+        for f in glob.glob(d + "/coprop-vivo-*")
+        if time.time() - os.path.getmtime(f) < 1800
+    )
+    if ip not in vivas:
+        vivas = sorted(vivas + [ip])
+    pos, n = vivas.index(ip), len(vivas)
+    lista = [x for x in lista if zlib.crc32(x.encode()) % n == pos]
+    print(f"reparto: IPs vivas {vivas}, esta es la posicion {pos} de {n}", file=sys.stderr)
 tmp = out + ".tmp"
 open(tmp, "w").write("\n".join(lista) + ("\n" if lista else ""))
 os.chmod(tmp, 0o600)
