@@ -47,7 +47,29 @@ p = d + "/rehacer-coprop.txt"
 if os.path.exists(p):
     rehacer = [norm(x) for x in open(p) if x.strip()]
 
-seen, lista = set(true_done), []
+# NITs que ya fallaron muchas veces (mismo conteo que batch.js: lineas viejas suman 1, las nuevas traen el total).
+# Se sacan de la cola para que no le quiten tiempo a la IP en cada ciclo, y quedan en coprop-descartados.txt
+max_fallos = int(os.environ.get("COPROP_MAX_FALLOS", "5"))
+fallos = {}
+for f in glob.glob(d + "/*.errors.ndjson"):
+    for line in open(f, errors="replace"):
+        if '"id"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if not e.get("id") or not (e.get("failures") or e.get("kind") == "empty" or e.get("attempts")):
+            continue
+        k = norm(e["id"])
+        fallos[k] = max(fallos.get(k, 0), e["failures"]) if e.get("failures") else fallos.get(k, 0) + 1
+descartados = {k: v for k, v in fallos.items() if v >= max_fallos and k not in true_done}
+with open(d + "/coprop-descartados.txt", "w") as fh:
+    for k, v in sorted(descartados.items()):
+        fh.write(f"{k} fallos={v}\n")
+os.chmod(d + "/coprop-descartados.txt", 0o600)
+
+seen, lista = set(true_done) | set(descartados), []
 for grupo in (sorted(holders), sorted(coowners), rehacer):
     for nit in grupo:
         if nit not in seen:
@@ -68,4 +90,4 @@ tmp = out + ".tmp"
 open(tmp, "w").write("\n".join(lista) + ("\n" if lista else ""))
 os.chmod(tmp, 0o600)
 os.replace(tmp, out)
-print(f"titulares={len(holders)} copropietarios={len(coowners)} rehacer={len(rehacer)} ya_con_True={len(true_done)} lista={len(lista)}", file=sys.stderr)
+print(f"titulares={len(holders)} copropietarios={len(coowners)} rehacer={len(rehacer)} ya_hechos={len(true_done)} descartados_por_fallos={len(descartados)} lista={len(lista)}", file=sys.stderr)
