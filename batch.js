@@ -619,7 +619,7 @@ async function main() {
 
   log(`done: ${ok} ok, ${failed} failed, ${pending.length - ok - failed} not processed`);
   // exit code 10: went through the whole list, not stopped by a signal, the limit or a geo block
-  if (!stopping && !process.exitCode && ok < opts.limit && i >= pending.length) process.exitCode = 10;
+  if (!stopping && !process.exitCode && ok < opts.limit && ok + failed >= pending.length) process.exitCode = 10;
   killHelper();
   if (browser) await browser.close().catch(() => {});
   if (sourceProxy) sourceProxy.close();
