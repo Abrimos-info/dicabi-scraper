@@ -247,6 +247,26 @@ async function main() {
   const errFd = fs.openSync(opts.errors, 'a', 0o600);
   const firstRun = fs.fstatSync(errFd).size === 0;
 
+  // Times each NIT already failed for good (empty report, gave up after its attempts), counted over every
+  // *.errors.ndjson next to the output, so it adds up across restarts and IPs. A challenge is not a failure of the NIT.
+  const failCounts = new Map();
+  const errDir = path.dirname(path.resolve(opts.errors));
+  for (const f of fs.readdirSync(errDir).filter(n => n.endsWith('.errors.ndjson'))) {
+    for (const line of fs.readFileSync(path.join(errDir, f), 'utf8').split('\n')) {
+      if (!line.includes('"id"')) continue;
+      try {
+        const e = JSON.parse(line);
+        if (!e.id || !(e.failures || e.kind === 'empty' || e.attempts)) continue;
+        const prev = failCounts.get(e.id) || 0;
+        // old lines have no counter: each one is a failure. New lines carry the running total
+        failCounts.set(e.id, e.failures ? Math.max(prev, e.failures) : prev + 1);
+      } catch {
+        // partial line
+      }
+    }
+  }
+  const countFailure = id => { const n = (failCounts.get(id) || 0) + 1; failCounts.set(id, n); return n; };
+
   const done = await readDone(opts.output);
   const ownDone = done.size;
   for (const file of opts.done) {
@@ -519,6 +539,7 @@ async function main() {
     if (result) {
       log(`${nit} ok ${Date.now() - queryStart}ms${attempt > 1 ? ` (attempt ${attempt})` : ''}`);
       result.scrapedAt = new Date().toISOString();
+      if (failCounts.get(nit)) result.priorFailures = failCounts.get(nit); // failed this many runs before it worked
       appendLine(outFd, result);
       ok++;
       backoff = 0;
@@ -545,7 +566,7 @@ async function main() {
       // keep the HTML to see what DICABI answered, and leave the NIT pending
       fs.mkdirSync(opts.dumpDir, { recursive: true, mode: 0o700 });
       if (lastErr.html) fs.writeFileSync(path.join(opts.dumpDir, `${nit}.html`), lastErr.html, { mode: 0o600 });
-      appendLine(errFd, { id: nit, error: lastErr.message, kind: 'empty', at: new Date().toISOString() });
+      appendLine(errFd, { id: nit, error: lastErr.message, kind: 'empty', failures: countFailure(nit), at: new Date().toISOString() });
       log(`${nit} empty report, HTML saved in ${opts.dumpDir}`);
       failed++;
       i++;
@@ -584,7 +605,7 @@ async function main() {
       await sleep(backoff * 1000);
     } else if (lastErr) {
       // gave up on this NIT for this run, a restart tries it again
-      appendLine(errFd, { id: nit, error: lastErr.message, attempts: attempt, at: new Date().toISOString() });
+      appendLine(errFd, { id: nit, error: lastErr.message, attempts: attempt, failures: countFailure(nit), at: new Date().toISOString() });
       failed++;
       i++;
     }
